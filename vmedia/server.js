@@ -22,7 +22,7 @@ const DATA = process.env.DATA || '/data';
 const THUMBS = DATA + '/thumbs', CLIPS = DATA + '/h264', WORK = DATA + '/work';
 for (const d of [THUMBS, CLIPS, WORK]) mkdirSync(d, { recursive: true });
 const THUMB_CAP = 2e9, CLIP_CAP = 25e9;
-const THUMB_JOBS = 4, CLIP_JOBS = 2, CLIP_QUEUE = 6;
+const THUMB_JOBS = 8, CLIP_JOBS = 2, CLIP_QUEUE = 6;
 const CLIP_PER_HOUR = 12; // new transcodes per address
 const MAX_SECONDS = 900;
 const FAIL_TTL = 3_600_000;
