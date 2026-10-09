@@ -3,7 +3,7 @@
 // passes through here; the cache keys on the text itself, so a popular post
 // is translated once whoever asks.
 import { createHash } from 'node:crypto';
-import { splitProse, hasWords, translatePieces } from '../src/translate-split.js';
+import { translatable, translatePieces } from '../src/translate-split.js';
 
 const LT = process.env.LT_URL || 'http://libretranslate:5000';
 const MAX_CHARS = 5000;
@@ -48,8 +48,8 @@ export async function translate(text, target, source = 'auto') {
   const key = createHash('sha256').update(target + '|' + source + '|' + text).digest('hex');
   const hit = cache.get(key);
   if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
-  const prose = splitProse(text).filter((p) => p.prose && hasWords(p.prose));
-  if (!prose.length) return { text, source: source === 'auto' ? null : source };
+  const { prose, tags } = translatable(text, target);
+  if (!prose.length && !tags.length) return { text, source: source === 'auto' ? null : source, nothing: true };
   await slot();
   try {
     const call = async (path, body) => {
@@ -63,7 +63,7 @@ export async function translate(text, target, source = 'auto') {
     };
     let from = source, confidence = null;
     if (from === 'auto') {
-      const d = await call('/detect', { q: prose.map((p) => p.prose).join('\n') });
+      const d = await call('/detect', { q: [...prose.map((p) => p.prose), ...tags.map((p) => p.keep.slice(1).replace(/_/g, ' '))].join('\n') });
       from = norm(d[0]?.language) || null;
       confidence = d[0]?.confidence ?? null;
       if (!from) throw Object.assign(new Error('unknown language'), { status: 422 });
@@ -73,7 +73,7 @@ export async function translate(text, target, source = 'auto') {
     const translated = await translatePieces(text, async (qs) => {
       const r = await call('/translate', { q: qs, source: toLt(from), target: toLt(target), format: 'text' });
       return Array.isArray(r.translatedText) ? r.translatedText : [r.translatedText];
-    });
+    }, target);
     const out = { text: translated, source: from, confidence };
     cache.set(key, out);
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);

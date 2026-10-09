@@ -15,11 +15,13 @@ const now = Math.floor(Date.now() / 1000);
 const post = (content, ago) => finalizeEvent({ kind: 1, created_at: now - ago, tags: [], content }, AUTHOR.sk);
 const ES = post('Hola a todos, hoy compré café con bitcoin en el mercado y fue muy fácil para todos los que estaban allí', 100);
 const JA = post('ビットコインは素晴らしいです。明日また会いましょう。', 200);
+const TAG = post('#総合部絵チャ', 250);
 const EN = post('An ordinary post in English about the weather and the market today', 300);
 const ANSWERS = {
   [ES.content]: { text: 'Hello everyone, today I bought coffee with bitcoin at the market and it was very easy for everyone there', source: 'es' },
   [JA.content]: { text: 'Bitcoin is great. Let’s meet again tomorrow.', source: 'ja' },
   [EN.content]: { text: EN.content, source: 'en' },
+  [TAG.content]: { text: '#総合部絵チャ (general art chat)', source: 'ja' },
 };
 
 const html = await buildHtml({ minify: true, pwa: false });
@@ -78,7 +80,7 @@ try {
     localStorage.setItem(k + ':feedNotes', JSON.stringify(ns));
     localStorage.setItem(k + ':profiles', JSON.stringify({ [pk]: { name: 'Globetrotter', t: Date.now() } }));
     localStorage.setItem('btc-wallet-feed:' + k, 'following');
-  }, [base, AUTHOR.pk, [ES, JA, EN]]);
+  }, [base, AUTHOR.pk, [ES, JA, TAG, EN]]);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await waitText('receive', 20000);
   await openFeed();
@@ -87,8 +89,9 @@ try {
   check('the Spanish post is shown in English', await waitText('today I bought coffee with bitcoin', 10000) && !(await has('compré café')));
   check('...saying where it came from', /Translated from Spanish/.test(await row('today I bought coffee') || ''), (await row('today I bought coffee') || '').split('\n').slice(-6).join(' | '));
   check('the Japanese post too', await waitText('Bitcoin is great', 5000) && /Translated from Japanese/.test(await row('Bitcoin is great') || ''));
+  check('a post that is only a Japanese hashtag gets its tag glossed, the tag kept', await waitText('#総合部絵チャ (general art chat)', 5000));
   const asked = await page.evaluate(() => window.__tr.map((b) => b.text.slice(0, 12) + '>' + b.target));
-  check('the English post is left alone (never sent)', asked.length === 2 && !asked.some((x) => x.startsWith('An ordinary')), asked.join(', '));
+  check('the English post is left alone (never sent)', asked.length === 3 && !asked.some((x) => x.startsWith('An ordinary')), asked.join(', '));
   await page.evaluate(() => { const r = [...document.querySelectorAll('[data-zap-post]')].find((n) => n.textContent.includes('today I bought coffee')); [...r.querySelectorAll('.note-translate-btn')].find((b) => /original/i.test(b.textContent)).click(); });
   await sleep(400);
   check('Show original brings the Spanish back', await has('compré café') && !(await has('today I bought coffee')));
