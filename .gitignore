@@ -1,0 +1,14 @@
+node_modules/
+
+# Service configs hold secrets (DNS provider keys, admin tokens, the forwarder
+# mnemonic, VAPID keys, nostr secret keys). Only *.example.json is committed.
+*config*.json
+!*config.example.json
+
+# Runtime state
+data/
+data-*/
+*.db
+*.db-wal
+*.db-shm
+*.bak*

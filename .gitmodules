@@ -1,0 +1,3 @@
+[submodule "coinosv3"]
+	path = coinosv3
+	url = https://github.com/coinos/coinosv3.git

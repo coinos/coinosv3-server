@@ -37,10 +37,10 @@ import { sha256 } from '@noble/hashes/sha256';
 import { HDKey } from '@scure/bip32';
 import { mnemonicToSeedSync } from '@scure/bip39';
 
-import { ArkManager } from '../src/ark/manager.js';
-import { decodeVtxo } from '../src/ark/proto.js';
-import { validateVtxo } from '../src/ark/validate.js';
-import { decodeBolt11 } from '../src/ark/lightning.js';
+import { ArkManager } from '../coinosv3/src/ark/manager.js';
+import { decodeVtxo } from '../coinosv3/src/ark/proto.js';
+import { validateVtxo } from '../coinosv3/src/ark/validate.js';
+import { decodeBolt11 } from '../coinosv3/src/ark/lightning.js';
 import { lnBackend } from './ln.js';
 
 // ---------------------------------------------------------------------------

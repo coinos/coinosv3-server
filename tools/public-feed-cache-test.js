@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { buildSnapshot, createSnapshotCache, snapshotResponse } from '../feed/cache.js';
-import { popularCandidates } from '../src/popular-feed.js';
+import { popularCandidates } from '../coinosv3/src/popular-feed.js';
 const id = 'a'.repeat(64), author = 'b'.repeat(64);
 const reaction = (pk, kind = 7, tags = []) => ({ kind, pubkey: pk, created_at: 100, tags: [['e', id], ...tags] });
 const post = { kind: 1, id, pubkey: author, created_at: 90, content: 'This is a post about the things we build together.', tags: [] };

@@ -3,7 +3,7 @@
 // passes through here; the cache keys on the text itself, so a popular post
 // is translated once whoever asks.
 import { createHash } from 'node:crypto';
-import { translatable, translatePieces } from '../src/translate-split.js';
+import { translatable, translatePieces } from './vendor/translate-split.js';
 
 const LT = process.env.LT_URL || 'http://libretranslate:5000';
 const MAX_CHARS = 5000;

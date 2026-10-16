@@ -1,5 +1,5 @@
-import { PUBLIC_FEED_RELAYS, popularCandidates } from '../src/popular-feed.js';
-import { isMachinePost } from '../src/lang-guess.js';
+import { PUBLIC_FEED_RELAYS, popularCandidates } from '../coinosv3/src/popular-feed.js';
+import { isMachinePost } from '../coinosv3/src/lang-guess.js';
 
 // One snapshot for all languages; language/mute filtering stays in the browser.
 export async function buildSnapshot(query, now = Date.now) {
