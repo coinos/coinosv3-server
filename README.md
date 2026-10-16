@@ -28,10 +28,6 @@ git -C coinosv3 fetch && git -C coinosv3 checkout <commit>
 git add coinosv3 && git commit -m "coinosv3 → <commit>"
 ```
 
-`names/vendor/` holds two text helpers, `lang-guess.js` and
-`translate-split.js`, at the versions the server runs. They are newer than the
-current pin, and both go once the pin moves past them.
-
 ## Running
 
 You need [Bun](https://bun.sh) (the deployment pins `oven/bun:1.3.14`) and,
