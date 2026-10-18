@@ -213,8 +213,10 @@ function onNotifyEvent(ev) {
   if (ev.kind === CALL_WRAP) {
     if (!p || String(ev.content || '').length < CALL_OFFER_MIN) return;
     keepCallWrap(ev);
+    // only to an app that says it rings for calls (reasons.call): an older
+    // one's worker has no words for a call and would call it chat
     for (const [id, r] of Object.entries(notifyRegs)) {
-      if ((r.ptags || []).includes(p)) pushNotify(id, r, 'call', { wrapId: ev.id }).catch(() => {});
+      if (r.reasons?.call === true && (r.ptags || []).includes(p)) pushNotify(id, r, 'call', { wrapId: ev.id }).catch(() => {});
     }
     return;
   }
