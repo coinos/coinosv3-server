@@ -11,7 +11,7 @@ LOG=/home/adam/coinosv3-server-deploy.log
 MIRROR=/home/adam/git/coinosv3-server.git
 GITTR=git@git.gittr.space:npub1w27mc4aa6m0ufe3xs5z3m6qyr52gc0rglept7vqlwx4xeaf72tasnqz70r/coinosv3-server.git
 BARE=$(pwd)
-SERVICES="names nwcpush blossom"
+SERVICES="names nwcpush blossom live"
 
 while read -r oldrev newrev ref; do
   [ "$ref" = refs/heads/prod ] || continue

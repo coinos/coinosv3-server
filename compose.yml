@@ -5,6 +5,7 @@
 #   $STATE/names/config.json      $STATE/names/data/      (names.db)
 #   $STATE/nwcpush/config.json    $STATE/nwcpush/data/
 #                                 $STATE/blossom/data/
+#                                 $STATE/live/data/       (streams and their recordings)
 services:
   names:
     image: oven/bun:1.3.14
@@ -54,6 +55,26 @@ services:
       - ${STATE}/blossom/data:/data
     ports:
       - 127.0.0.1:8796:8796
+    networks: [net]
+    restart: unless-stopped
+
+  # live streams sent from the app (live/server.js). ffmpeg comes with the
+  # vmedia image (vmedia/Dockerfile: `docker build -t vmedia vmedia/` on the host).
+  live:
+    image: vmedia
+    container_name: live
+    working_dir: /app
+    command: bun live/server.js
+    environment:
+      LIVE_DATA: /data
+      LIVE_PORT: "8795"
+      LIVE_BASE: https://v3.coinos.io/live
+      NAMES_URL: http://names:8798
+    volumes:
+      - .:/app:ro
+      - ${STATE}/live/data:/data
+    cpus: 4
+    mem_limit: 2g
     networks: [net]
     restart: unless-stopped
 
