@@ -31,7 +31,7 @@ git add coinosv3 && git commit -m "coinosv3 → <commit>"
 
 ## Running
 
-You need [Bun](https://bun.sh) (the deployment pins `oven/bun:1.3.14`) and,
+You need [Bun](https://bun.sh) (the deployment pins `ghcr.io/coinos/bun:1.4.3`, oven/bun with the distrusted emSign G3 root swapped out of its built-in store; see coinos-server docker/bun.Dockerfile) and,
 for `names/`, a Core Lightning node's RPC socket and a Cloudflare zone.
 
 ```sh

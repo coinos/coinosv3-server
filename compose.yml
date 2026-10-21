@@ -8,7 +8,7 @@
 #   $STATE/live/config.json       $STATE/live/data/       (TURN key; streams and their recordings)
 services:
   names:
-    image: oven/bun:1.3.14
+    image: ghcr.io/coinos/bun:1.4.3
     container_name: names
     working_dir: /app
     command: bun names/server.js
@@ -26,7 +26,7 @@ services:
     restart: unless-stopped
 
   nwcpush:
-    image: oven/bun:1.3.14
+    image: ghcr.io/coinos/bun:1.4.3
     container_name: nwcpush
     working_dir: /app
     command: bun nwcpush/server.js
@@ -42,7 +42,7 @@ services:
     restart: unless-stopped
 
   blossom:
-    image: oven/bun:1.3.14
+    image: ghcr.io/coinos/bun:1.4.3
     container_name: blossom
     working_dir: /app
     command: bun blossom/server.js
