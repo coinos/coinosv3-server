@@ -11,7 +11,7 @@
 // page goes out (and the build carries on into the cache).
 import { decode } from 'nostr-tools/nip19';
 import { verifyEvent } from 'nostr-tools/pure';
-import { NOTE_RELAYS, esc, scriptJson } from './note-page.js';
+import { NOTE_RELAYS, esc, scriptJson, siteTagsOut, siteImage } from './note-page.js';
 
 export const PROFILE_PATH = /^\/((?:npub1|nprofile1)[a-z0-9]+|[A-Za-z0-9._-]{1,30})\/?$/;
 // single-segment app routes and files that are never a person
@@ -186,14 +186,14 @@ export function renderProfilePage(html, data, ref, origin) {
     desc ? `<meta property="og:description" content="${esc(desc)}">` : '',
     desc ? `<meta name="description" content="${esc(desc)}">` : '',
     origin ? `<meta property="og:url" content="${esc(origin + '/' + ref.path)}">` : '',
-    picture ? `<meta property="og:image" content="${esc(picture)}">` : '',
-    `<meta name="twitter:card" content="summary">`,
+    picture || siteImage(origin) ? `<meta property="og:image" content="${esc(picture || siteImage(origin))}">` : '',
+    `<meta name="twitter:card" content="${picture ? 'summary' : 'summary_large_image'}">`,
     // the face and the cover start downloading with the page
     picture ? `<link rel="preload" as="image" href="${esc(picture)}">` : '',
     banner ? `<link rel="preload" as="image" href="${esc(banner)}">` : '',
     `<script type="application/json" id="boot-profile">${scriptJson({ ...data, path: ref.path })}</script>`,
   ].filter(Boolean).join('\n');
-  let out = html.replace(/<title>[^<]*<\/title>/i, `<title>${esc(title)}</title>`);
+  let out = siteTagsOut(html).replace(/<title>[^<]*<\/title>/i, `<title>${esc(title)}</title>`);
   out = out.includes('</head>') ? out.replace('</head>', head + '\n</head>') : head + out;
   return out;
 }
