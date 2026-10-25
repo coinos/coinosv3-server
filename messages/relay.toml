@@ -6,6 +6,8 @@
 
 [relay]
 bind = "127.0.0.1:8794"
+# one reactor per CPU the container gets (compose.yml: cpus: 2)
+threads = 2
 urls = ["wss://messages.coinos.io"]
 # behind the Cloudflare tunnel every connection comes from cloudflared
 real_ip_header = "CF-Connecting-IP"
