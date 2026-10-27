@@ -379,7 +379,8 @@ function recordLnReceipt(name, sat, hash) {
 // Keys whose forwards are set aside for a person to look at instead of paid:
 // the scripted wallet that held its Lightning claims to be paid twice
 // (2026-10-27, see `inflight` below). Parked, not dropped — state.parked.
-const HOLD_KEYS = new Set(['a7fc7e2cbc16949c411a982fe6cecec0c1674fb4dabbdce5702757de90386d67']);
+const HOLD_KEYS = new Set(['a7fc7e2cbc16949c411a982fe6cecec0c1674fb4dabbdce5702757de90386d67',
+  '42a0887a748f535f0796a55601bb3d2a3bfa537b13869e9185fba26222a0a005']);
 
 async function forward(name, sat, hash, pubkey) {
   let rec = state.names[name];
