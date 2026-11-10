@@ -611,9 +611,21 @@ const server = Bun.serve({
       if (JSON.stringify(ev).length > 4096) return json({ error: 'event too large' }, 400);
       if (!verifyEvent(ev)) return json({ error: 'bad signature' }, 400);
       const eTag = (ev.tags || []).find((t) => t[0] === 'e')?.[1];
-      try { await Promise.allSettled(pool.publish(RELAYS, ev)); } catch {}
-      if (eTag) answeredIds.set(eTag, Date.now());
-      log(`published a reply for request ${(eTag || '?').slice(0, 12)}`);
+      // The worker waits on this call with the phone's clock running: answer
+      // as soon as one relay has the reply, and let the slow ones finish
+      // behind it (waiting for all three held every background zap's worker
+      // about four seconds after its payment had settled).
+      const t0 = Date.now();
+      if (eTag) answeredIds.set(eTag, t0);
+      let sends = [];
+      try { sends = pool.publish(RELAYS, ev); } catch {}
+      const all = Promise.allSettled(sends);
+      let firstMs = null;
+      try {
+        await Promise.race([Promise.any(sends), new Promise((r) => setTimeout(r, 4000))]);
+        firstMs = Date.now() - t0;
+      } catch { await all; }
+      all.then((rs) => log(`published a reply for request ${(eTag || '?').slice(0, 12)} (${rs.filter((r) => r.status === 'fulfilled').length}/${rs.length} relays, first ${firstMs ?? '-'} ms, all ${Date.now() - t0} ms)`));
       return json({ ok: true });
     }
 
@@ -692,6 +704,14 @@ const server = Bun.serve({
       if (!/^[0-9a-f]{64}$/.test(id || '') || !by) return json({ error: 'event and by required' }, 400);
       if (claims.size > 5000) pruneRequests();
       const cur = claims.get(id);
+      // a claim its holder can't make good on, handed back
+      if (body.release) {
+        if (cur && cur.by === by) claims.delete(id);
+        return json({ ok: true, released: true });
+      }
+      // already replied to: nothing left to claim (saves the caller asking
+      // /answered first — one round trip of a zap's wait, not two)
+      if (answeredIds.has(id)) return json({ ok: false, answered: true });
       if (cur && cur.by !== by && Date.now() - cur.ts < 300_000) return json({ ok: false, by: cur.by });
       claims.set(id, { by, ts: Date.now() });
       return json({ ok: true });
