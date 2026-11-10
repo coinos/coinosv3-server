@@ -5,7 +5,7 @@
   "description": "Server-side services for coinos v3: the payment-name registrar, NWC push, Blossom sync storage, the public feed and media proxy",
   "license": "MIT",
   "scripts": {
-    "test": "bun test names/store.test.js",
+    "test": "bun test names/store.test.js names/forget.test.js",
     "names": "bun names/server.js",
     "nwcpush": "bun nwcpush/server.js",
     "blossom": "bun blossom/server.js",
