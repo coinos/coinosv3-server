@@ -40,7 +40,7 @@ import { accountOf, accountBlockers, forgetAccount } from './forget.js';
 
 const CFG = JSON.parse(readFileSync(process.env.NAMES_CONFIG
   || join(import.meta.dir, 'config.json'), 'utf8'));
-// { port, domains: { '<domain>': { zoneId } }, domain (default), cfEmail, cfKey,
+// { port, domains: { '<domain>': { zoneId, welcome? } }, domain (default), cfEmail, cfKey,
 //   dbFile (SQLite state), stateFile (the old JSON state, imported once),
 //   ln: { kind:'socket', path } — the ASP's CLN, for per-name bolt12 offers,
 //   forwarder: { mnemonic, ark, esplora, network } — a small float ark wallet
@@ -2199,7 +2199,9 @@ Bun.serve({
       };
       persist();
       log(`${existing ? 'updated' : 'registered'} ${key} for ${auth.pubkey.slice(0, 12)}`);
-      if (!existing) sendWelcome(state.names[key].pubkey, [state.names[key].manager]).catch(() => {});
+      // a domain can opt out of the coinos welcome DM (paff.club: a PAFF node
+      // claims its name itself, nobody to greet)
+      if (!existing && DOMAINS[domain].welcome !== false) sendWelcome(state.names[key].pubkey, [state.names[key].manager]).catch(() => {});
       return json({ ok: true, name, address: key, record: recordName(name, domain) });
     }
 
