@@ -48,7 +48,7 @@ export function forgetAccount(state, { keys, names }) {
   for (const key of names) {
     const rec = state.names[key];
     if (!rec) continue;
-    if (rec.recordId) dns.push({ domain: rec.domain || key.split('@')[1], recordId: rec.recordId });
+    if (rec.recordId) dns.push({ domain: rec.domain || key.split('@')[1], recordId: rec.recordId, name: key.split('@')[0] });
     if (rec.offerId) offers.push(rec.offerId);
     delete state.names[key];
     count('names');

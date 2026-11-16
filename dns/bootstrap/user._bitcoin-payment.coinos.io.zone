@@ -1,0 +1,6 @@
+; first contents only: the zone lives in Knot's journal after this, and the
+; names registrar fills it (names/dns-update.js)
+$ORIGIN user._bitcoin-payment.coinos.io.
+$TTL 300
+@ SOA dns1.coinos.io. hostmaster.coinos.io. 1 3600 600 1209600 300
+@ NS dns1.coinos.io.

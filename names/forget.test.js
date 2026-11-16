@@ -43,7 +43,7 @@ test('everything of theirs goes, nobody else\'s does', () => {
   const acct = accountOf(s, WALLET);
   expect(accountBlockers(s, acct).any).toBe(false);
   const out = forgetAccount(s, acct);
-  expect(out.dns).toEqual([{ domain: 'coinos.io', recordId: 'r1' }]);
+  expect(out.dns).toEqual([{ domain: 'coinos.io', recordId: 'r1', name: 'andy' }]);
   expect(out.offers.sort()).toEqual(['o-custom', 'o-name', 'o-orphan']);
   expect(Object.keys(s.names)).toEqual(['bob@coinos.io']);
   expect(Object.keys(s.offers)).toEqual(['o-bob']);
