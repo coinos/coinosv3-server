@@ -26,7 +26,9 @@ function names() {
   db.close();
   return rows.map((r) => ({ key: r.key, ...JSON.parse(r.val) }))
     .map((r) => ({ ...r, name: r.key.split('@')[0], domain: r.domain || r.key.split('@')[1] }))
-    .filter((r) => knotDomains.includes(r.domain) && r.uri && r.recordId);
+    // every name with a URI: names claimed while a domain had dns:false never
+    // got a record id, and still belong in its zone
+    .filter((r) => knotDomains.includes(r.domain) && r.uri);
 }
 
 async function backfill() {
