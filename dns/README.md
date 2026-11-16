@@ -10,6 +10,8 @@ Cloudflare (coinos.io zone, DNSSEC)
   dns1.coinos.io                          A   51.79.52.200   (DNS only)
   user._bitcoin-payment.coinos.io         NS  dns1.coinos.io + DS (the zone's KSK)
   user._bitcoin-payment.staging.coinos.io NS  dns1.coinos.io + DS
+Cloudflare (paff.club zone, DNSSEC; DS for paff.club at Namecheap)
+  user._bitcoin-payment.paff.club         NS  dns1.coinos.io + DS
         │
 ovh2  knot-bip353   public secondary, answers the internet (secondary.conf)
         │  NOTIFY / AXFR+IXFR over Tailscale, TSIG key `xfr`
