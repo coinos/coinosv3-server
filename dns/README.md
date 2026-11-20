@@ -12,12 +12,15 @@ Cloudflare (coinos.io zone, DNSSEC)
   user._bitcoin-payment.staging.coinos.io NS  dns1.coinos.io + DS
 Cloudflare (paff.club zone, DNSSEC; DS for paff.club at Namecheap)
   user._bitcoin-payment.paff.club         NS  dns1.coinos.io + DS
+  home.paff.club                          NS  dns1.coinos.io + DS   (PAFF nodes' home names)
         │
 ovh2  knot-bip353   public secondary, answers the internet (secondary.conf)
         │  NOTIFY / AXFR+IXFR over Tailscale, TSIG key `xfr`
 cs    dns           hidden primary, signs the zones (primary.conf, compose `dns`)
         │  RFC 2136 UPDATE over the compose network, TSIG key `names-update`
 cs    names         the registrar (names/dns-update.js), domains with `knot` in its config
+cs    paff-names    PAFF's home names (paff repo scripts/names.ts): A + ACME TXT in home.paff.club,
+                    TSIG key `paff-names`, which may change nothing else
 ```
 
 ## cs (primary)

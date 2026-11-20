@@ -1,0 +1,6 @@
+; first contents only: the zone lives in Knot's journal after this, and PAFF's
+; names service fills it (paff repo, scripts/names.ts)
+$ORIGIN home.paff.club.
+$TTL 300
+@ SOA dns1.coinos.io. hostmaster.coinos.io. 1 3600 600 1209600 300
+@ NS dns1.coinos.io.
