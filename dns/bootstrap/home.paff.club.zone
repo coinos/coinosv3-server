@@ -2,5 +2,5 @@
 ; names service fills it (paff repo, scripts/names.ts)
 $ORIGIN home.paff.club.
 $TTL 300
-@ SOA dns1.coinos.io. hostmaster.coinos.io. 1 3600 600 1209600 300
+@ SOA dns1.coinos.io. hostmaster.coinos.io. 1 3600 600 1209600 30
 @ NS dns1.coinos.io.
