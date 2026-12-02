@@ -38,6 +38,7 @@ import { registrationIdentity } from './ownership.js';
 import { openStore } from './store.js';
 import { withdrawService } from './withdraw.js';
 import { accountOf, accountBlockers, forgetAccount } from './forget.js';
+import { migrateGrantRefusal } from './migrate-check.js';
 
 const CFG = JSON.parse(readFileSync(process.env.NAMES_CONFIG
   || join(import.meta.dir, 'config.json'), 'utf8'));
@@ -2104,6 +2105,11 @@ Bun.serve({
       try { b = await req.json(); } catch { return json({ error: 'bad body' }, 400); }
       const name = String(b.name || '').toLowerCase();
       if (!NAME_RE.test(name)) return json({ error: 'bad name' }, 400);
+      const refused = await migrateGrantRefusal(name);
+      if (refused) {
+        log(`migrate-grant refused: ${name}@coinos.io (${refused[1]})`);
+        return json({ error: refused[1] }, refused[0]);
+      }
       let pubkey = /^[0-9a-f]{64}$/.test(String(b.pubkey || '')) ? b.pubkey : null;
       let manager = null;
       if (!pubkey && b.to) {
