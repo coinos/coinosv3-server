@@ -11,7 +11,7 @@
 // page goes out (and the build carries on into the cache).
 import { decode } from 'nostr-tools/nip19';
 import { verifyEvent } from 'nostr-tools/pure';
-import { NOTE_RELAYS, esc, scriptJson, siteTagsOut, siteImage } from './note-page.js';
+import { NOTE_RELAYS, esc, scriptJson, siteTagsOut, siteImage, isPreviewBot, BOT_BUDGET_MS } from './note-page.js';
 
 export const PROFILE_PATH = /^\/((?:npub1|nprofile1)[a-z0-9]+|[A-Za-z0-9._-]{1,30})\/?$/;
 // single-segment app routes and files that are never a person
@@ -207,7 +207,7 @@ export async function profilePageResponse(req, { index, profiles, resolveName })
   if (!ref.pk) ref.pk = await resolveName(ref.name);
   if (!ref.pk) return new Response(html, { headers });
   ref.id = ref.pk; // the cache's key
-  const data = await profiles.get(ref, PROFILE_BUDGET_MS).catch(() => null);
+  const data = await profiles.get(ref, isPreviewBot(req.headers.get('user-agent')) ? BOT_BUDGET_MS : PROFILE_BUDGET_MS).catch(() => null);
   const proto = req.headers.get('x-forwarded-proto') || 'https';
   const host = req.headers.get('x-forwarded-host') || req.headers.get('host');
   return new Response(data ? renderProfilePage(html, data, ref, host ? proto + '://' + host : '') : html, { headers });
