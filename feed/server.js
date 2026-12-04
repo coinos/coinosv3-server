@@ -25,6 +25,9 @@ const query = (relays, filter, maxWait, { idle = 0 } = {}) => new Promise((resol
     onclose: finish,
   });
   if (done) try { sub.close(); } catch {}
+  // maxWait starts only once a socket is open: a relay that's slow to connect
+  // (every socket is cold after a restart) held builds past 6 s. A hard stop.
+  setTimeout(finish, maxWait);
 });
 const threads = createThreadCache({ build: (ref) => buildThread(ref, query) });
 const primal = createPrimal();

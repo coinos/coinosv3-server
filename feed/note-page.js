@@ -22,7 +22,7 @@ const BUDGET_MS = 500;
 // A link-preview crawler reads the page once and keeps that card (Telegram,
 // 2026-12-04: a fresh post shared at once got the site's card because its
 // thread took longer than BUDGET_MS); it can wait for the real thing.
-export const BOT_BUDGET_MS = 6000;
+export const BOT_BUDGET_MS = 7500; // a reply's thread: 2.5 s + 2.5 s + 2 s of relay asks
 export const isPreviewBot = (ua) => /bot\b|bot\/|crawler|spider|facebookexternalhit|facebookcatalog|whatsapp|telegram|slack|discord|twitter|linkedin|skype|embedly|iframely|mastodon|pleroma|misskey|akkoma|signal|vkshare|redditbot|applebot|bingpreview|google|yandex|duckduck|pinterest|tumblr|snapchat|preview/i.test(String(ua || ''));
 const FRESH_MS = 60_000;          // a thread younger than this is served as is
 const KEEP_MS = 6 * 3600_000;     // older, it's still served while a refresh runs
