@@ -46,6 +46,25 @@ services:
     networks: [net]
     restart: unless-stopped
 
+  # Moves wallets' Spending coins off the retired ark.coinos.io to
+  # ark2.coinos.io (migrator/server.js): a deposit address on the old server
+  # per migration, the same amount paid from a float on the new one.
+  migrator:
+    image: ghcr.io/coinos/bun:1.4.3
+    container_name: migrator
+    working_dir: /app
+    command: bun migrator/server.js
+    environment:
+      MIGRATOR_CONFIG: /etc/coinosv3/config.json
+    volumes:
+      - .:/app:ro
+      - ${STATE}/migrator/config.json:/etc/coinosv3/config.json:ro
+      - ${STATE}/migrator/data:/data
+    ports:
+      - 127.0.0.1:8802:8802
+    networks: [net]
+    restart: unless-stopped
+
   nwcpush:
     image: ghcr.io/coinos/bun:1.4.3
     container_name: nwcpush
