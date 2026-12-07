@@ -225,13 +225,15 @@ def valkey_mget_raw(keys):
 
 def scan_sum(pattern):
     keys = [k for k in sh(["docker", "exec", "db", "valkey-cli", "--scan", "--pattern", pattern, "--count", "5000"], 120).split() if k]
-    total, neg = 0, []
+    total, neg, vals = 0, [], {}
     for k, v in zip(keys, valkey_mget(keys)):
         n = int(v) if v and re.match(r"^-?\d+$", v) else 0
         total += n
+        if n:
+            vals[k.split(":", 1)[1]] = n
         if n < 0:
             neg.append((k, n))
-    return total, neg
+    return total, neg, vals
 
 
 def payments_since(ts_ms):
@@ -279,61 +281,118 @@ def custody():
     return bc, ln_out + ln_ch, chans
 
 
+def effect_of(p):
+    """What a v2 payment record does to its account's balance+pending."""
+    a = num(p.get("amount"))
+    if a < 0:
+        return a - num(p.get("fee")) - num(p.get("ourfee")) - num(p.get("tip"))
+    return a
+
+
+def records_since(acct, ts_ms):
+    ids = valkey("lrange", f"{acct}:payments", "0", "30").split()
+    out = []
+    for raw in valkey_mget_raw([f"payment:{i}" for i in ids]) if ids else []:
+        if raw and raw.startswith("{"):
+            p = json.loads(raw)
+            if int(p.get("created") or 0) > ts_ms:
+                out.append(p)
+    return out
+
+
+def is_swept_credit(p):
+    """credit-swept.ts books deposits that landed in the retired coinos-old
+    wallet; their sats reached coinos2 earlier through the sweeper."""
+    ref = str(p.get("ref") or p.get("hash") or "")
+    if p.get("type") != "bitcoin" or not re.match(r"^[0-9a-f]{64}:\d+$", ref):
+        return False
+    try:
+        sh(["docker", "exec", "bc", "bitcoin-cli", "-rpcwallet=coinos2", "gettransaction", ref.split(":")[0]], 15)
+        return False
+    except Exception:
+        return True
+
+
+def username(uid):
+    try:
+        return json.loads(valkey("--raw", "get", f"user:{uid}") or "{}").get("username") or uid[:8]
+    except Exception:
+        return uid[:8]
+
+
 def desk_money():
     prev_ms = int(S.get("ts", NOW - 300) * 1000)
-    pays = payments_since(prev_ms)
+    pays = payments_since(prev_ms)          # global list = debits only
     bc, ln, chans = custody()
-    bal, neg_b = scan_sum("balance:*")
-    pend, neg_p = scan_sum("pending:*")
+    bal, neg_b, bmap = scan_sum("balance:*")
+    pend, neg_p, pmap = scan_sum("pending:*")
     liab = bal + pend
-    summary.update(coinos2=bc, v2ln=ln, liabilities=liab, payments=len(pays))
+    acct = {}
+    for m in (bmap, pmap):
+        for k, v in m.items():
+            acct[k] = acct.get(k, 0) + v
+    summary.update(coinos2=bc, v2ln=ln, liabilities=liab, debits=len(pays))
 
-    # ledger effect + external flow of the interval
-    effect = credits = debits = 0
-    swept_credits = 0
-    for p in pays:
-        a, t = num(p.get("amount")), p.get("type")
-        fee, ours, tip = num(p.get("fee")), num(p.get("ourfee")), num(p.get("tip"))
-        if a < 0:
-            effect += a - fee - ours - tip
-            if t in EXTERNAL:
-                debits += -a + fee + tip
-        else:
-            effect += a
-            if t in EXTERNAL:
-                # credit-swept.ts books deposits to the retired coinos-old
-                # wallet; their sats reached coinos2 earlier via the sweeper.
-                ref = str(p.get("ref") or p.get("hash") or "")
-                if t == "bitcoin" and re.match(r"^[0-9a-f]{64}:\d+$", ref):
-                    try:
-                        sh(["docker", "exec", "bc", "bitcoin-cli", "-rpcwallet=coinos2", "gettransaction", ref.split(":")[0]], 15)
-                    except Exception:
-                        swept_credits += a
-                        continue
-                credits += a
+    if "acct" in S and not FIRST:
+        old = S["acct"]
+        changed = [k for k in set(acct) | set(old) if acct.get(k, 0) != old.get(k, 0)]
+        summary.update(changed=len(changed))
+        resid_total, credits, debits, flagged = 0, 0, 0, []
+        for k in changed[:400]:
+            recs = records_since(k, prev_ms)
+            eff = sum(effect_of(p) for p in recs)
+            delta = acct.get(k, 0) - old.get(k, 0)
+            r = delta - eff
+            resid_total += r
+            for p in recs:
+                a = num(p.get("amount"))
+                if p.get("type") in EXTERNAL:
+                    if a < 0:
+                        debits += -a + num(p.get("fee")) + num(p.get("tip"))
+                    elif not is_swept_credit(p):
+                        credits += a
+            if abs(r) > LEDGER_TICK_SAT:
+                flagged.append((k, delta, eff, r))
+        # an account carries over a ledger change that straddled the tick: the
+        # record lands one tick, the balance the other. Flag only if it does
+        # not cancel out next tick.
+        pend_flags = S.get("ledger_pending", {})
+        still = []
+        for k, delta, eff, r in flagged:
+            if k in pend_flags and abs(pend_flags[k] + r) <= LEDGER_TICK_SAT:
+                continue
+            still.append((k, delta, eff, r))
+        newpend = {}
+        for k, delta, eff, r in still:
+            if k in pend_flags:
+                event(f"🚨 v2 ledger: {username(k)} ({k[:8]}) balance moved {fmt(delta)} sats but its payment records explain {fmt(eff)} — "
+                      f"{fmt(pend_flags[k] + r)} unexplained over two ticks. A credit bug or a direct db write; "
+                      f"freeze with `sadd blacklist {k} <username>` if it isn't legit.")
+            else:
+                newpend[k] = r
+        for k, r in pend_flags.items():
+            # flagged last tick, nothing more this tick: did not cancel
+            if k not in {f[0] for f in flagged} and abs(r) > LEDGER_TICK_SAT:
+                event(f"🚨 v2 ledger: {username(k)} ({k[:8]}) balance moved {fmt(r)} sats more than its payment records explain. "
+                      f"A credit bug or a direct db write; freeze with `sadd blacklist {k} <username>` if it isn't legit.")
+        S["ledger_pending"] = newpend
 
-    if "liab" in S and not FIRST:
-        resid = (liab - S["liab"]) - effect
         day = time.strftime("%Y-%m-%d", time.gmtime())
-        cum = (S.get("ledger_cum", 0) if S.get("ledger_day") == day else 0) + resid
+        cum = (S.get("ledger_cum", 0) if S.get("ledger_day") == day else 0) + resid_total
         S["ledger_cum"], S["ledger_day"] = cum, day
-        summary.update(ledger_resid=resid, ledger_day=cum)
-        if abs(resid) > LEDGER_TICK_SAT:
-            event(f"🚨 v2 ledger: user balances moved {fmt(liab - S['liab'])} sats in {round((NOW - S['ts']) / 60)} min but the "
-                  f"{len(pays)} payment records explain {fmt(effect)} — {fmt(resid)} unexplained. "
-                  f"A credit bug or a direct db write. Biggest movers next tick in coinos-guard.log.")
-            S["ledger_hunt"] = True
+        summary.update(ledger_resid=resid_total, ledger_day=cum)
         check("ledger-day", abs(cum) > LEDGER_DAY_SAT,
-              f"⚠️ v2 ledger: {fmt(cum)} sats of unexplained balance change today (UTC).",
+              f"⚠️ v2 ledger: {fmt(cum)} sats of balance change today (UTC) that no payment record explains.",
               "✅ v2 ledger: unexplained change back under the daily threshold.")
 
         dcust = (bc + ln) - (S["bc"] + S["ln"])
         cresid = dcust - (credits - debits)
-        summary.update(custody_resid=cresid)
+        summary.update(credits=credits, wd=debits, custody_resid=cresid)
         if cresid < -CUSTODY_DROP_SAT:
             event(f"🚨 v2 hot custody fell {fmt(-dcust)} sats (coinos2 {fmt(S['bc'])}→{fmt(bc)}, v2ln {fmt(S['ln'])}→{fmt(ln)}) "
                   f"but users only withdrew {fmt(debits)} and deposited {fmt(credits)} — {fmt(-cresid)} unexplained. "
                   f"Check coinos2 sends and v2ln pays/withdrawals NOW; `sudo touch /srv/v2/locks/bitcoin.locked /srv/v2/locks/lightning.locked` stops withdrawals.")
+    S["acct"] = acct
     if neg_b or neg_p:
         check("negative", True, f"🚨 v2 ledger: {len(neg_b) + len(neg_p)} negative balance(s): "
               + ", ".join(f"{k} {fmt(v)}" for k, v in (neg_b + neg_p)[:5]))
@@ -345,7 +404,7 @@ def desk_money():
         event(f"ℹ️ v2ln channels changed: {'opened ' + ', '.join(sorted(new)) if new else ''}{' ' if new and gone else ''}{'closed ' + ', '.join(sorted(gone)) if gone else ''}. Fine if you did it.")
     S["chans"] = chans
 
-    S["bc"], S["ln"], S["liab"] = bc, ln, liab
+    S["bc"], S["ln"] = bc, ln
     velocity(pays)
 
 
