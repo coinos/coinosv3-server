@@ -274,7 +274,12 @@ def custody():
     lf = jsh(["docker", "exec", "v2ln", "lightning-cli", "listfunds"])
     if not lf.get("channels"):
         raise RuntimeError("v2ln listfunds has no channels (node restarting?)")
-    ln_out = sum(num(o["amount_msat"]) for o in lf["outputs"] if o.get("status") != "spent") // 1000
+    # While a channel open is unconfirmed, CLN lists the coins funding it both
+    # as unspent (reserved) outputs and inside the new channel: count them once
+    # (2026-12-08: a +2.5M then -2.5M "custody fell" pair for two opens).
+    opening = any(c.get("state") in ("CHANNELD_AWAITING_LOCKIN", "DUALOPEND_AWAITING_LOCKIN") for c in lf["channels"])
+    ln_out = sum(num(o["amount_msat"]) for o in lf["outputs"]
+                 if o.get("status") != "spent" and not (opening and o.get("reserved"))) // 1000
     ln_ch = sum(num(c.get("our_amount_msat")) for c in lf["channels"]) // 1000
     chans = sorted(c.get("short_channel_id") or c.get("channel_id", "")[:16] for c in lf["channels"]
                    if c.get("state") in ("CHANNELD_NORMAL", "CHANNELD_AWAITING_LOCKIN", "DUALOPEND_AWAITING_LOCKIN"))
@@ -338,9 +343,22 @@ def desk_money():
         changed = [k for k in set(acct) | set(old) if acct.get(k, 0) != old.get(k, 0)]
         summary.update(changed=len(changed))
         resid_total, credits, debits, flagged = 0, 0, 0, []
+        # A failed send the app reverses (lib/payments.ts reverse) deletes its
+        # payment record and puts the debit back on the balance: remember the
+        # debits seen, and a vanished one explains its refund (2026-12-08:
+        # ruslantumarkin's 200,926 refunded withdrawal flagged as a credit bug).
+        seen = {pid: v for pid, v in S.get("debit_ids", {}).items() if v[2] > NOW - 6 * 3600}
         for k in changed[:400]:
             recs = records_since(k, prev_ms)
             eff = sum(effect_of(p) for p in recs)
+            for p in recs:
+                if num(p.get("amount")) < 0 and p.get("id"):
+                    seen[p["id"]] = [k, effect_of(p), NOW]
+            mine = [pid for pid, v in seen.items() if v[0] == k and pid not in {p.get("id") for p in recs}]
+            if mine:
+                gone = [pid for pid, raw in zip(mine, valkey_mget_raw([f"payment:{pid}" for pid in mine])) if not raw]
+                for pid in gone:
+                    eff -= seen.pop(pid)[1]
             delta = acct.get(k, 0) - old.get(k, 0)
             r = delta - eff
             resid_total += r
@@ -376,6 +394,7 @@ def desk_money():
                 event(f"🚨 v2 ledger: {username(k)} ({k[:8]}) balance moved {fmt(r)} sats more than its payment records explain. "
                       f"A credit bug or a direct db write; freeze with `sadd blacklist {k} <username>` if it isn't legit.")
         S["ledger_pending"] = newpend
+        S["debit_ids"] = seen
 
         day = time.strftime("%Y-%m-%d", time.gmtime())
         cum = (S.get("ledger_cum", 0) if S.get("ledger_day") == day else 0) + resid_total
