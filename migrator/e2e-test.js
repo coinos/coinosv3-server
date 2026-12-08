@@ -8,8 +8,10 @@ import { join } from 'node:path';
 import { wordlist } from '@scure/bip39/wordlists/english';
 import { generateMnemonic, mnemonicToSeedSync } from '@scure/bip39';
 import { HDKey } from '@scure/bip32';
-import { ArkManager } from '../coinosv3/src/ark/manager.js';
 
+// the app's code under test: COINOSV3=/path/to/coinosv3 (default: the clone beside this one)
+const APP = process.env.COINOSV3 || new URL('../coinosv3', import.meta.url).pathname;
+const { ArkManager } = await import(APP + '/src/ark/manager.js');
 const OLD = process.env.OLD_ARK || 'http://127.0.0.1:3575';
 const NEW = process.env.NEW_ARK || 'http://127.0.0.1:3585';
 const ESPLORA = process.env.ESPLORA_URL || 'http://127.0.0.1:30002';
@@ -130,7 +132,7 @@ const first = await api('/status/' + s.id);
 check('first migration still paid exactly once', first.paidSat === have, JSON.stringify(first));
 
 console.log('\n[7] the app side (src/ark/migrate.js): several coins, sent in batches, no user action');
-const { migrateWallet, awaitMigration } = await import('../coinosv3/src/ark/migrate.js');
+const { migrateWallet, awaitMigration } = await import(APP + '/src/ark/migrate.js');
 const account3 = HDKey.fromMasterSeed(mnemonicToSeedSync(generateMnemonic(wordlist))).derive("m/84'/1'/0'");
 const oldM3 = await new ArkManager({ account: account3, storage: memStore(), arkUrl: OLD, esploraUrl: ESPLORA, network: 'regtest', honorsExpired: true }).init();
 const newM3 = await new ArkManager({ account: account3, storage: memStore(), arkUrl: NEW, esploraUrl: ESPLORA, network: 'regtest', honorsExpired: true }).init();
@@ -144,6 +146,30 @@ const fin = await awaitMigration(API, res.id, { timeoutMs: 60000 });
 check('migrator paid the whole amount', fin.status === 'done' && fin.paidSat === have3, JSON.stringify(fin));
 for (let i = 0; i < 15 && newM3.balance().spendableSat < have3; i++) { await sleep(1000); await newM3.sync(); }
 check('the wallet holds the same amount on the new server', newM3.balance().spendableSat === have3, `${newM3.balance().spendableSat} vs ${have3}`);
+
+console.log('\n[8] a wallet whose record of the old server is gone, or held by a renewal that never runs');
+const { releaseRetired, movableSat } = await import(APP + '/src/ark/migrate.js');
+const account4 = HDKey.fromMasterSeed(mnemonicToSeedSync(generateMnemonic(wordlist))).derive("m/84'/1'/0'");
+const payer = await new ArkManager({ account: HDKey.fromMasterSeed(mnemonicToSeedSync(generateMnemonic(wordlist))).derive("m/84'/1'/0'"), storage: memStore(), arkUrl: OLD, esploraUrl: ESPLORA, network: 'regtest', honorsExpired: true }).init();
+const bp = await board(payer, 60000); await settleBoard(payer, bp.actionId, bp.txid);
+const lost = await new ArkManager({ account: account4, storage: memStore(), arkUrl: OLD, esploraUrl: ESPLORA, network: 'regtest', honorsExpired: true }).init();
+await payer.send(lost.address(), 33000);
+await sleep(1500);
+// a brand-new device: same seed, no state at all for the old server
+const fresh = await new ArkManager({ account: account4, storage: memStore(), arkUrl: OLD, esploraUrl: ESPLORA, network: 'regtest', honorsExpired: true }).init();
+releaseRetired(fresh); await fresh.sync();
+check('a fresh state finds the coins through the mailbox', movableSat(fresh) === 33000, String(movableSat(fresh)));
+// and the coins are held by a renewal that will never run
+const c = fresh.state.vtxos.find((v) => v.state === 'spendable');
+c.state = 'pending';
+fresh.state.actions.push({ id: 'refresh-1', type: 'refresh', step: 'submitted', unlockHash: 'ff'.repeat(32), inputIds: [c.id], outKeyIndex: 9, outAmountSat: 32000, feeSat: 1000 });
+check('...which hides them', movableSat(fresh) === 0);
+check('releaseRetired lets them go', releaseRetired(fresh) === 1 && movableSat(fresh) === 33000, String(movableSat(fresh)));
+const newM4 = await new ArkManager({ account: account4, storage: memStore(), arkUrl: NEW, esploraUrl: ESPLORA, network: 'regtest', honorsExpired: true }).init();
+const res4 = await migrateWallet(fresh, { migratorUrl: API, dest: newM4.address(), log: (m) => console.log('   ' + m) });
+const fin4 = await awaitMigration(API, res4.id, { timeoutMs: 60000 });
+for (let i = 0; i < 15 && newM4.balance().spendableSat < 33000; i++) { await sleep(1000); await newM4.sync(); }
+check("...and they move to the new server", fin4?.status === "done" && newM4.balance().spendableSat === 33000, `${newM4.balance().spendableSat} ${JSON.stringify(res4)} ${JSON.stringify(fin4)}`);
 
 proc.kill();
 console.log(ok ? '\nALL PASSED' : '\nFAILURES');
