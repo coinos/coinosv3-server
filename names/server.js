@@ -322,6 +322,19 @@ const ln = CFG.ln ? lnBackend({
     process.exit(1);
   },
 }) : null;
+// The first ASP's CLN (bcln), whose key was stolen on 2026-12-04, kept
+// running only for the offers already out in the world: mining-pool payout
+// addresses, the lno= in BIP-353 records. It mints nothing new. Payments to
+// those offers settle here like any other, and its takings are swept on to
+// the float within a minute (sweepLegacy), so all that ever sits on a node
+// whose key someone else holds is what arrived since the last sweep.
+const lnLegacy = CFG.lnLegacy ? lnBackend({
+  ...CFG.lnLegacy,
+  onDead: (e) => {
+    console.error(`legacy lightning socket dead for a minute (${e.message}); exiting so the restart mounts the new one`);
+    process.exit(1);
+  },
+}) : null;
 // Optional mutinynet CLN — lets staging sell (play-money) hats. Nothing else
 // uses it: names, offers and forwards remain mainnet affairs.
 const lnMut = CFG.lnMut ? lnBackend(CFG.lnMut) : null;
@@ -362,13 +375,16 @@ async function routeFeeMsat(our, dest, amountMsat, finalCltv, lnq = ln) {
   return Math.max(0, sent - delivered);
 }
 let fwd = null; // the float ark wallet
+// where the float's state lives: one key per float, since a new float (new
+// seed, new server) must never load another's coins ('fwdArk2' = ark2's)
+const FWD_KEY = ['fwdArk', 'fwdArk2'].includes(CFG.forwarder?.stateKey) ? CFG.forwarder.stateKey : 'fwdArk';
 if (CFG.forwarder?.mnemonic) {
   const account = HDKey.fromMasterSeed(mnemonicToSeedSync(CFG.forwarder.mnemonic)).derive("m/86'/0'/9'");
   fwd = await new ArkManager({
     account,
     storage: {
-      load: () => state.fwdArk || null,
-      save: (s) => { state.fwdArk = s; persist(); },
+      load: () => state[FWD_KEY] || null,
+      save: (s) => { state[FWD_KEY] = s; persist(); },
     },
     arkUrl: CFG.forwarder.ark, esploraUrl: CFG.forwarder.esplora, network: CFG.forwarder.network || 'mainnet',
   }).init();
@@ -394,6 +410,28 @@ function otherNetwork(uri, domain) {
   const ark = arkParamOf(uri || '');
   if (ark) return ark.startsWith('tark') !== REGISTRAR_TESTNET;
   return domain === 'staging.coinos.io' && !REGISTRAR_TESTNET;
+}
+
+// Ark servers we've left (the first one, ark.coinos.io, retired 2026-12-04):
+// their addresses can't take a float send from ours.
+const RETIRED_ARK_IDS = new Set(CFG.forwarder?.retiredArkIds || []);
+function arkIdOf(uri) {
+  const a = arkParamOf(uri || '');
+  try { return a ? decodeAddress(a).arkId : null; } catch { return null; }
+}
+function isOurArk(uri) {
+  try { return !!fwd?.serverPub && arkIdOf(uri) === Buffer.from(arkIdFromServerPubkey(fwd.serverPub)).toString('hex'); } catch { return false; }
+}
+
+// Offers minted before 2026-12-04 live on the legacy node, newer ones on the
+// ASP's: retire one wherever it is. "Unknown" on one node is the normal case.
+async function disableOffer(id) {
+  const gone = (e) => /unknown offer|already disabled|not found/i.test(e.message);
+  let err = null;
+  for (const node of [ln, lnLegacy]) {
+    if (node) await node.call('disableoffer', { offer_id: id }).catch((e) => { if (!gone(e)) err ||= e; });
+  }
+  if (err) throw err;
 }
 
 async function makeOffer(address) { // "name@domain"
@@ -439,6 +477,16 @@ const HOLD_KEYS = new Set(['a7fc7e2cbc16949c411a982fe6cecec0c1674fb4dabbdce57027
 // delivered once is never delivered again — the record is saved before
 // anything else happens.
 const delivering = new Set();
+// Our invoice for a payment hash, on whichever of our nodes holds it: the
+// ASP's (new offers, LNURL) or the legacy one (offers minted before 12-04).
+async function paidInvoiceOf(hash) {
+  for (const node of [ln, lnLegacy]) {
+    if (!node) continue;
+    const inv = (await node.call('listinvoices', { payment_hash: hash })).invoices?.[0];
+    if (inv) return inv;
+  }
+  return null;
+}
 // Past this many sats delivered to one key within an hour, the next ones
 // wait in the queue for a person (the monitor pages on a queue older than
 // 30 min): a bug we haven't found yet costs at most this much per key.
@@ -453,7 +501,7 @@ async function forward(name, sat, hash, pubkey) {
     // own invoice for this hash, paid, for at least this much. Whatever
     // path got here (settle loop, retry, operator), nothing goes out that
     // didn't come in.
-    const inv = ln && (await ln.call('listinvoices', { payment_hash: hash })).invoices?.[0];
+    const inv = await paidInvoiceOf(hash);
     const got = Math.floor(Number(inv?.amount_received_msat?.msat ?? inv?.amount_received_msat ?? 0) / 1000);
     if (!inv || inv.status !== 'paid' || got < sat) {
       throw Object.assign(new Error(`no paid invoice of ${sat} sat behind ${hash.slice(0, 12)} (${inv ? inv.status + ' ' + got : 'none'}) — refusing`), { permanent: true });
@@ -494,7 +542,23 @@ async function forwardOnce(name, sat, hash, pubkey) {
   // released and no key to follow it by: nothing will ever answer, so it
   // waits for a person in the parked ledger instead of paging every 30 min
   if (!rec) throw Object.assign(new Error(`${name} was released and no key holds a name now`), { permanent: true });
-  const dest = arkParamOf(rec.uri);
+  // A name whose ark= still names the retired server goes to wherever the
+  // same key's wallet lives now. A wallet that moved to ark2 republishes its
+  // address under the name it knows locally, which isn't always every name
+  // its key holds: on 2026-12-09 richmartin22 (paid by a mining pool through
+  // its old offer) still carried the first server's address while the same
+  // key's npub1x3y5m5q carried its ark2 one. Same key, same owner, and the
+  // old address can only strand the money.
+  let destUri = rec.uri;
+  const recKey = rec.pubkey || pubkey;
+  if (arkIdOf(rec.uri) && RETIRED_ARK_IDS.has(arkIdOf(rec.uri)) && recKey) {
+    const sib = Object.keys(state.names).find((n) => state.names[n].pubkey === recKey && isOurArk(state.names[n].uri));
+    if (sib) {
+      log(`forward: ${name}'s address is on the retired ark server — delivering to ${sib}, the same key's address on ours`);
+      destUri = state.names[sib].uri;
+    }
+  }
+  const dest = arkParamOf(destUri);
   const clink = clinkDest(rec);
   // stays queued (and loud): a returned "success" here once dropped a payment
   if (!dest && !clink) throw new Error(`nowhere to send ${sat} sat for ${name}`);
@@ -789,18 +853,26 @@ const withdraws = withdrawService({
 });
 setInterval(() => { withdraws.settlePending().catch((e) => log('withdraw settle check failed: ' + e.message)); }, 60_000);
 
-async function settleLoop() {
-  if (!ln || !fwd) return;
-  state.lastPayIndex = state.lastPayIndex || 0;
+// One loop per node. Each node numbers its settlements on its own, so each
+// keeps its own place (indexKey); a node this registrar has never watched
+// starts at its newest settlement, not at the start of its history.
+async function settleLoop(node, indexKey) {
+  if (!node || !fwd) return;
+  if (state[indexKey] == null) {
+    const all = (await node.call('listinvoices')).invoices || [];
+    state[indexKey] = all.reduce((n, i) => Math.max(n, i.pay_index || 0), 0);
+    persist();
+    log(`settle loop ${indexKey}: first watch, starting after pay index ${state[indexKey]}`);
+  }
   for (;;) {
     let inv;
     try {
-      inv = await ln.call('waitanyinvoice', { lastpay_index: state.lastPayIndex, timeout: 120 });
+      inv = await node.call('waitanyinvoice', { lastpay_index: state[indexKey], timeout: 120 });
     } catch (e) {
       if (!/timed out|Timed out/i.test(e.message)) await new Promise((r) => setTimeout(r, 5000));
       continue;
     }
-    state.lastPayIndex = inv.pay_index || state.lastPayIndex;
+    state[indexKey] = inv.pay_index || state[indexKey];
     persist();
     if (withdraws.onSettled(inv.payment_hash)) continue; // a withdraw link's funding: it stays here
     // hat purchases settle here too — grant and keep the sats (that's the point)
@@ -945,6 +1017,29 @@ async function payCircular(bolt11, pick) {
   return { feeMsat, paymentHash: dec.payment_hash };
 }
 
+// ark2's node has one channel per peer, so no circular route; the legacy
+// node is its own way round: the ASP's node pays an invoice on the legacy one
+// (an ordinary payment between two nodes), and the next sweep carries it on
+// to the float. The sats sit on the legacy node for one sweep, as an old
+// offer's payment does.
+async function topupViaLegacy(floatSat, queuedSat) {
+  if (sweepInflight) return; // one movement at a time through the legacy node
+  const legacyId = (await lnLegacy.call('getinfo')).id;
+  const chans = ((await ln.call('listpeerchannels')).channels || [])
+    .filter((c) => c.peer_id === legacyId && c.state === 'CHANNELD_NORMAL' && c.peer_connected);
+  const cap = chans.reduce((n, c) => n + Math.floor((c.spendable_msat ?? 0) / 1000), 0) - 1_000;
+  if (cap < TOPUP.minChunkSat) { log('float top-up: no room toward the legacy node'); topupFailed('no room toward the legacy node'); return; }
+  const amountSat = Math.min(Math.max(TOPUP.targetSat, queuedSat + TOPUP.lowWaterSat) - floatSat, cap, topupChunk);
+  if (amountSat < TOPUP.minChunkSat) return;
+  const inv = await lnLegacy.call('invoice', { amount_msat: amountSat * 1000, label: `float-topup-${Date.now()}`, description: 'float top-up via the legacy node', expiry: 600 });
+  await ln.pay(inv.bolt11, { maxfeeSat: 10 });
+  log(`float top-up: ${amountSat} sat paid to the legacy node; the next sweep carries it to the float`);
+  topupCoolUntil = 0;
+  topupChunk = TOPUP.chunkSat;
+  Object.assign(topupStatus, { failStreak: 0, lastAt: Date.now(), lastOk: true, lastError: null });
+  await sweepLegacy().catch((e) => log('legacy sweep after top-up failed: ' + e.message));
+}
+
 async function autoTopupFloat() {
   if (!fwd || !ln || Date.now() < topupCoolUntil) return;
   const floatSat = fwd.balance().spendableSat;
@@ -952,6 +1047,7 @@ async function autoTopupFloat() {
   if (floatSat >= TOPUP.lowWaterSat && floatSat >= queuedSat) return;
   topupCoolUntil = Date.now() + 10 * 60_000; // one attempt, then cool off
   const pick = await circularPick();
+  if ((!pick || pick.cap < TOPUP.minChunkSat) && lnLegacy) return topupViaLegacy(floatSat, queuedSat);
   if (!pick || pick.cap < TOPUP.minChunkSat) { log('float top-up: no circular route capacity'); topupFailed('no circular route capacity'); return; }
   const amountSat = Math.min(Math.max(TOPUP.targetSat, queuedSat + TOPUP.lowWaterSat) - floatSat, pick.cap, topupChunk);
   const a = await fwd.createLnInvoice(amountSat, 'float auto top-up');
@@ -1099,10 +1195,55 @@ setInterval(tick, 60_000);
 // minute — or for a tick that already looked past its entry: run again as
 // soon as the current pass is done.
 function kickRetry() { if (retryTicking) retryAgain = true; else tick().catch(() => {}); }
+// -- legacy node sweep --------------------------------------------------------
+// Whatever the legacy node (bcln) takes in leaves it within a minute: the
+// float mints an invoice on its ark server and bcln pays it over its one
+// channel, straight to the ASP's node. So nothing waits on a node whose key
+// someone else holds, and the old offers' income is the float's refill: in
+// on bcln, out of the float to the payee's ark address.
+const SWEEP = { minSat: 1_000, ...(CFG.lnLegacy?.sweep || {}) };
+let sweepInflight = null; // { hash, sat, at }
+const legacyStatus = { spendableSat: null, lastSweepAt: null, lastError: null };
+async function sweepLegacy() {
+  if (!lnLegacy || !fwd) return;
+  const chans = ((await lnLegacy.call('listpeerchannels')).channels || [])
+    .filter((c) => c.state === 'CHANNELD_NORMAL' && c.peer_connected);
+  const spendable = chans.reduce((n, c) => n + Math.floor((c.spendable_msat ?? 0) / 1000), 0);
+  legacyStatus.spendableSat = spendable;
+  if (sweepInflight) {
+    // the HTLC sits until the float claims it, which its sync drives
+    const pays = (await lnLegacy.call('listpays', { payment_hash: sweepInflight.hash })).pays || [];
+    if (pays.some((x) => x.status === 'complete')) {
+      log(`legacy sweep: ${sweepInflight.sat} sat moved from the legacy node to the float`);
+      legacyStatus.lastSweepAt = Date.now();
+      for (const p of state.pending || []) p.next = 0; // the float can cover them now
+      persist();
+    } else if (pays.some((x) => x.status === 'pending') && Date.now() - sweepInflight.at < 30 * 60_000) {
+      return;
+    } else {
+      log(`legacy sweep of ${sweepInflight.sat} sat ${pays.length ? 'failed' : 'never left'}`);
+      legacyStatus.lastError = 'sweep did not complete';
+    }
+    sweepInflight = null;
+    return;
+  }
+  // a few sats stay behind for the channel's own fee wiggle
+  const sat = spendable - 10;
+  if (sat < SWEEP.minSat) return;
+  const a = await fwd.createLnInvoice(sat, 'legacy node sweep');
+  const dec = await lnLegacy.call('decode', { string: a.invoice });
+  sweepInflight = { hash: dec.payment_hash, sat, at: Date.now() };
+  log(`legacy sweep: paying ${sat} sat from the legacy node to the float`);
+  // pay() returns only once the float has claimed, so don't wait on it here
+  lnLegacy.call('pay', { bolt11: a.invoice, retry_for: 60, maxfee: '10sat' })
+    .catch((e) => { legacyStatus.lastError = e.message.slice(0, 200); log('legacy sweep pay: ' + e.message.slice(0, 200)); });
+}
+
 async function retryTick() {
   // always sync: it reads ark mail AND drives pending actions (a board
   // waiting out its confirmations, an ln-recv mid-claim, a queued top-up)
   await fwd.sync().catch(() => {});
+  await sweepLegacy().catch((e) => { legacyStatus.lastError = e.message.slice(0, 200); log('legacy sweep failed: ' + e.message); });
   await autoTopupFloat().catch((e) => { log('float self-top-up failed: ' + e.message); topupFailed(e.message); });
   await floatUpkeep().catch((e) => log('float upkeep failed: ' + e.message));
   if ((await smallCoins().catch(() => [])).length > CONSOLIDATE_AT) {
@@ -1527,6 +1668,8 @@ Bun.serve({
         // float that can't refill are what page us
         ...pendingSummary(),
         floatTopup: { ...topupStatus, nextChunkSat: topupChunk },
+        // the legacy node's balance should hover near 0: a sweep a minute
+        ...(lnLegacy ? { legacy: { ...legacyStatus, sweepInflight: !!sweepInflight } } : {}),
       });
     }
 
@@ -2224,7 +2367,7 @@ Bun.serve({
       persist();
       let dnsFailed = 0;
       for (const d of out.dns) await cfDelete(d.domain, d.recordId, d.name).catch((e) => { dnsFailed++; log(`forget-key: dns record for ${d.name} stayed: ${e.message}`); });
-      if (ln) for (const id of out.offers) await ln.call('disableoffer', { offer_id: id }).catch(() => {});
+      if (ln) for (const id of out.offers) await disableOffer(id).catch(() => {});
       log(`forget-key ${pubkey.slice(0, 12)}…: ${acct.names.length} names released ${JSON.stringify(out.removed)}${dnsFailed ? `, ${dnsFailed} dns records stayed` : ''}${b.note ? ` — ${String(b.note).slice(0, 200)}` : ''}`);
       return json({ ok: true, removed: out.removed, dnsRecords: out.dns.length, dnsFailed, snapshot });
     }
@@ -2380,7 +2523,7 @@ Bun.serve({
         // their node answers fetchinvoice directly now, or their wallet is on
         // another network and our offer could only strand what it takes —
         // retire our stand-in either way
-        if (offer && ln) await ln.call('disableoffer', { offer_id: offer.offerId }).catch(() => {});
+        if (offer && ln) await disableOffer(offer.offerId).catch(() => {});
         offer = null;
       } else if (!offer) {
         try { offer = await makeOffer(key); } catch (e) { log('offer creation failed: ' + e.message); }
@@ -2469,7 +2612,7 @@ Bun.serve({
       const out = forgetAccount(state, acct);
       persist();
       for (const d of out.dns) await cfDelete(d.domain, d.recordId, d.name).catch((e) => log(`account delete: dns record ${d.recordId} stayed: ${e.message}`));
-      if (ln) for (const id of out.offers) await ln.call('disableoffer', { offer_id: id }).catch(() => {});
+      if (ln) for (const id of out.offers) await disableOffer(id).catch(() => {});
       // their devices' push registrations and scheduled posts, at the notifier
       if (CFG.push && CFG.push.url) {
         await fetch(`${CFG.push.url}/forget`, {
@@ -2497,7 +2640,7 @@ Bun.serve({
       if (!existing) return json({ error: 'unknown name' }, 404);
       if (existing.pubkey !== auth.pubkey && existing.manager !== auth.pubkey) return json({ error: 'not your name' }, 403);
       await cfDelete(domain, existing.recordId, name).catch(() => {});
-      if (existing.offerId && ln) await ln.call('disableoffer', { offer_id: existing.offerId }).catch(() => {});
+      if (existing.offerId && ln) await disableOffer(existing.offerId).catch(() => {});
       delete state.names[key];
       persist();
       log(`released ${key}`);
@@ -2529,7 +2672,8 @@ Bun.serve({
   },
 });
 
-settleLoop().catch((e) => log('settle loop died:', e.message));
+settleLoop(ln, CFG.ln?.payIndexKey || 'lastPayIndex').catch((e) => log('settle loop died:', e.message));
+settleLoop(lnLegacy, CFG.lnLegacy?.payIndexKey || 'lastPayIndexLegacy').catch((e) => log('legacy settle loop died:', e.message));
 retireOtherNetworkOffers().catch((e) => log('retiring other-network offers failed: ' + e.message));
 
 // Names that got one of our offers before otherNetwork() existed (staging
@@ -2544,7 +2688,7 @@ async function retireOtherNetworkOffers() {
   for (const [key, rec] of Object.entries(state.names)) {
     if (!rec.offerId || !otherNetwork(rec.uri, rec.domain)) continue;
     try {
-      await ln.call('disableoffer', { offer_id: rec.offerId }).catch((e) => { if (!gone(e)) throw e; });
+      await disableOffer(rec.offerId).catch((e) => { if (!gone(e)) throw e; });
       const uri = rec.bolt12 ? withoutLno(rec.uri, rec.bolt12) : rec.uri;
       if (uri !== rec.uri) rec.recordId = await cfWrite(key.split('@')[0], rec.domain, uri, rec.recordId);
       rec.uri = uri;
@@ -2577,7 +2721,7 @@ async function retireOtherNetworkOffers() {
     const retire = rec ? otherNetwork(rec.uri, rec.domain) : (otherNetwork(null, domain) || !o.pubkey);
     if (!retire) continue;
     try {
-      await ln.call('disableoffer', { offer_id: id }).catch((e) => { if (!gone(e)) throw e; });
+      await disableOffer(id).catch((e) => { if (!gone(e)) throw e; });
       delete state.offers[id];
       persist();
       customs++;

@@ -613,6 +613,13 @@ def cs_migrator_names():
     check("names-fwd", age > 1800,
           f"⚠️ names forwarder: {fmt(h.get('pendingSat') or 0)} sats undelivered, oldest {round(age / 60)} min.",
           "✅ names forwarder caught up.")
+    # the legacy node (bcln, key stolen 12-04) answers old offers only; its
+    # takings are swept to the names float every minute, so a balance that
+    # stays there means the sweep is broken and the money is exposed
+    lg = num((h.get("legacy") or {}).get("spendableSat"))
+    check("names-legacy", lg > 100_000,
+          f"⚠️ legacy node (bcln) holds {fmt(lg)} sats — the sweep to the names float isn't moving it ({(h.get('legacy') or {}).get('lastError')}).",
+          "✅ legacy node swept again.")
     parked = (h.get("parked") or {}).get("count", 0)
     if parked > S.get("parked", 0):
         event(f"ℹ️ names: {parked} payment(s) parked as undeliverable ({fmt(h['parked'].get('sat', 0))} sats). Refund or write off.")

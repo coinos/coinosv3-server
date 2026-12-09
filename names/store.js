@@ -18,7 +18,9 @@ import { dirname } from 'node:path';
 
 // Top-level keys stored whole even though they are objects: the forwarder
 // wallet's state is one unit and must never be written half-updated.
-const WHOLE = new Set(['fwdArk']);
+// fwdArk2: the float on ark2.coinos.io (the first server's float, fwdArk,
+// is kept as it was: its seed was among the secrets stolen on 2026-12-04).
+const WHOLE = new Set(['fwdArk', 'fwdArk2']);
 const SCALAR = '';  // collection name used for whole-value keys
 
 const isMap = (k, v) => !WHOLE.has(k) && v !== null && typeof v === 'object' && !Array.isArray(v);
