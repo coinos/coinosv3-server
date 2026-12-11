@@ -61,8 +61,11 @@ SENDER = {
 }
 
 # ---- tunables -------------------------------------------------------------
-CUSTODY_DROP_SAT = 200_000      # unexplained hot-custody drop in one tick
-LEDGER_TICK_SAT = 100_000       # unexplained ledger change in one tick
+CUSTODY_DROP_SAT = 200_000      # unexplained hot-custody drop, net of earlier surplus
+CUSTODY_CARRY_S = 24 * 3600     # how long an unexplained custody surplus/deficit is kept for netting
+LEDGER_TICK_SAT = 100_000       # unexplained ledger change on one account ...
+LEDGER_SETTLE_S = 900           # ... that has not cancelled out within this long
+RECORD_LOOKBACK_S = 2 * 3600    # payment records are matched by id within this window
 LEDGER_DAY_SAT = 500_000        # ... accumulated over a UTC day
 USER_HOUR_SAT = 3_000_000       # one account's external withdrawals in 60 min
 TOTAL_HOUR_SAT = 15_000_000     # all external withdrawals in 60 min
@@ -294,15 +297,34 @@ def effect_of(p):
     return a
 
 
-def records_since(acct, ts_ms):
+def records_of(acct, since_ms):
+    """The account's newest payment records created after since_ms."""
     ids = valkey("lrange", f"{acct}:payments", "0", "30").split()
     out = []
     for raw in valkey_mget_raw([f"payment:{i}" for i in ids]) if ids else []:
         if raw and raw.startswith("{"):
             p = json.loads(raw)
-            if int(p.get("created") or 0) > ts_ms:
+            if int(p.get("created") or 0) > since_ms:
                 out.append(p)
     return out
+
+
+def net_carry(entries, amount, horizon):
+    """Signed running residual kept as [ts, amount] entries: a new amount
+    nets against older entries of the opposite sign, oldest first; what is
+    left over is kept, and entries older than the horizon fall away."""
+    entries = [e for e in entries if e[0] > NOW - horizon]
+    for e in entries:
+        if not amount:
+            break
+        if e[1] and (e[1] > 0) != (amount > 0):
+            take = min(abs(e[1]), abs(amount))
+            e[1] += take if e[1] < 0 else -take
+            amount += take if amount < 0 else -take
+    entries = [e for e in entries if e[1]]
+    if amount:
+        entries.append([NOW, amount])
+    return entries
 
 
 def is_swept_credit(p):
@@ -327,7 +349,7 @@ def username(uid):
 
 def desk_money():
     prev_ms = int(S.get("ts", NOW - 300) * 1000)
-    pays = payments_since(prev_ms)          # global list = debits only
+    pays = payments_since(prev_ms - 1800 * 1000)   # global list = debits only; velocity dedupes by id
     bc, ln, chans = custody()
     bal, neg_b, bmap = scan_sum("balance:*")
     pend, neg_p, pmap = scan_sum("pending:*")
@@ -340,77 +362,98 @@ def desk_money():
 
     if "acct" in S and not FIRST:
         old = S["acct"]
-        changed = [k for k in set(acct) | set(old) if acct.get(k, 0) != old.get(k, 0)]
+        changed = {k for k in set(acct) | set(old) if acct.get(k, 0) != old.get(k, 0)}
         summary.update(changed=len(changed))
-        resid_total, credits, debits, flagged = 0, 0, 0, []
+        # Records are matched to balance moves by id, not by which tick they
+        # were created in: v2 debits first and writes or rewrites the record
+        # later, retries create and delete records, and a held HTLC settles
+        # hours after its debit (2026-12-10: iucrypto 935k and trucisco 501k
+        # paged as lost funds). Every record counts once, in the tick its
+        # account is first looked at after the record exists; whatever does
+        # not cancel is carried per account and pages only if it is still
+        # there LEDGER_SETTLE_S later.
+        prev_ms = int(S.get("ts", NOW - 300) * 1000)
+        epoch_ms = S.setdefault("rec_epoch_ms", prev_ms)   # records before this were counted the old way
+        since_ms = max(epoch_ms, int((NOW - RECORD_LOOKBACK_S) * 1000))
+        rec_seen = {pid: v for pid, v in S.get("rec_seen", {}).items() if v[2] > NOW - 6 * 3600}
         # A failed send the app reverses (lib/payments.ts reverse) deletes its
-        # payment record and puts the debit back on the balance: remember the
-        # debits seen, and a vanished one explains its refund (2026-12-08:
+        # payment record and puts the debit back on the balance: a debit seen
+        # earlier whose record vanished explains its refund (2026-12-08:
         # ruslantumarkin's 200,926 refunded withdrawal flagged as a credit bug).
-        seen = {pid: v for pid, v in S.get("debit_ids", {}).items() if v[2] > NOW - 6 * 3600}
-        for k in changed[:400]:
-            recs = records_since(k, prev_ms)
-            eff = sum(effect_of(p) for p in recs)
-            for p in recs:
-                if num(p.get("amount")) < 0 and p.get("id"):
-                    seen[p["id"]] = [k, effect_of(p), NOW]
-            mine = [pid for pid, v in seen.items() if v[0] == k and pid not in {p.get("id") for p in recs}]
-            if mine:
-                gone = [pid for pid, raw in zip(mine, valkey_mget_raw([f"payment:{pid}" for pid in mine])) if not raw]
-                for pid in gone:
-                    eff -= seen.pop(pid)[1]
-            delta = acct.get(k, 0) - old.get(k, 0)
-            r = delta - eff
-            resid_total += r
-            for p in recs:
-                a = num(p.get("amount"))
+        debit_ids = [pid for pid, v in rec_seen.items() if v[1] < 0]
+        vanished = {pid for pid, raw in zip(debit_ids, valkey_mget_raw([f"payment:{pid}" for pid in debit_ids])) if not raw} if debit_ids else set()
+        carry = S.get("ledger_carry", {})
+        look = changed | set(carry) | {rec_seen[pid][0] for pid in vanished} | {p.get("aid") or p.get("uid") for p in pays}
+        look.discard(None)
+        resid_total, credits, debits = 0, 0, 0
+        for k in sorted(look, key=lambda k: -abs(acct.get(k, 0) - old.get(k, 0)))[:400]:
+            eff = 0
+            for p in records_of(k, since_ms):
+                pid = p.get("id")
+                if not pid or pid in rec_seen:
+                    continue
+                e = effect_of(p)
+                eff += e
+                a, out = num(p.get("amount")), 0
                 if p.get("type") in EXTERNAL:
                     if a < 0:
-                        debits += -a + num(p.get("fee")) + num(p.get("tip"))
+                        out = -a + num(p.get("fee")) + num(p.get("tip"))
+                        debits += out
                     elif not is_swept_credit(p):
                         credits += a
-            if abs(r) > LEDGER_TICK_SAT:
-                flagged.append((k, delta, eff, r))
-        # an account carries over a ledger change that straddled the tick: the
-        # record lands one tick, the balance the other. Flag only if it does
-        # not cancel out next tick.
-        pend_flags = S.get("ledger_pending", {})
-        still = []
-        for k, delta, eff, r in flagged:
-            if k in pend_flags and abs(pend_flags[k] + r) <= LEDGER_TICK_SAT:
-                continue
-            still.append((k, delta, eff, r))
-        newpend = {}
-        for k, delta, eff, r in still:
-            if k in pend_flags:
-                event(f"🚨 v2 ledger: {username(k)} ({k[:8]}) balance moved {fmt(delta)} sats but its payment records explain {fmt(eff)} — "
-                      f"{fmt(pend_flags[k] + r)} unexplained over two ticks. A credit bug or a direct db write; "
-                      f"freeze with `sadd blacklist {k} <username>` if it isn't legit.")
+                rec_seen[pid] = [k, e, NOW, out]
+            for pid in [pid for pid in vanished if rec_seen.get(pid, [None])[0] == k]:
+                v = rec_seen.pop(pid)
+                eff -= v[1]
+                # its withdrawal never left custody: take it back out of the
+                # flow too, or the surplus it left would mask a real loss
+                debits -= v[3] if len(v) > 3 else 0
+            r = (acct.get(k, 0) - old.get(k, 0)) - eff
+            resid_total += r
+            c = carry.get(k) or {"v": 0, "since": NOW, "paged": False}
+            c["v"] += r
+            if abs(c["v"]) <= LEDGER_TICK_SAT:
+                c["since"], c["paged"] = NOW, False
+            if c["v"] == 0 or (abs(c["v"]) <= LEDGER_TICK_SAT and NOW - c["since"] > 86400):
+                carry.pop(k, None)
             else:
-                newpend[k] = r
-        for k, r in pend_flags.items():
-            # flagged last tick, nothing more this tick: did not cancel
-            if k not in {f[0] for f in flagged} and abs(r) > LEDGER_TICK_SAT:
-                event(f"🚨 v2 ledger: {username(k)} ({k[:8]}) balance moved {fmt(r)} sats more than its payment records explain. "
-                      f"A credit bug or a direct db write; freeze with `sadd blacklist {k} <username>` if it isn't legit.")
-        S["ledger_pending"] = newpend
-        S["debit_ids"] = seen
+                carry[k] = c
+        for k, c in carry.items():
+            if abs(c["v"]) > LEDGER_TICK_SAT and NOW - c["since"] >= LEDGER_SETTLE_S and not c["paged"]:
+                c["paged"] = True
+                event(f"🚨 v2 ledger: {username(k)} ({k[:8]}) balance moved {fmt(c['v'])} sats more than its payment records explain, "
+                      f"for {int((NOW - c['since']) // 60)} min now. A credit bug or a direct db write; "
+                      f"freeze with `sadd blacklist {k} <username>` if it isn't legit.")
+        # forget accounts that paged and then sat a day without cancelling
+        S["ledger_carry"] = {k: c for k, c in carry.items() if not (c["paged"] and NOW - c["since"] > 86400)}
+        S["rec_seen"] = rec_seen
+        for stale in ("ledger_pending", "debit_ids"):
+            S.pop(stale, None)
 
         day = time.strftime("%Y-%m-%d", time.gmtime())
         cum = (S.get("ledger_cum", 0) if S.get("ledger_day") == day else 0) + resid_total
         S["ledger_cum"], S["ledger_day"] = cum, day
-        summary.update(ledger_resid=resid_total, ledger_day=cum)
-        check("ledger-day", abs(cum) > LEDGER_DAY_SAT,
-              f"⚠️ v2 ledger: {fmt(cum)} sats of balance change today (UTC) that no payment record explains.",
+        summary.update(ledger_resid=resid_total, ledger_day=cum, ledger_open=sum(c["v"] for c in S["ledger_carry"].values()))
+        check("ledger-day", abs(cum) > LEDGER_DAY_SAT and abs(summary["ledger_open"]) > LEDGER_DAY_SAT,
+              f"⚠️ v2 ledger: {fmt(summary['ledger_open'])} sats of balance change that no payment record explains is still open "
+              f"({fmt(cum)} today, UTC).",
               "✅ v2 ledger: unexplained change back under the daily threshold.")
 
+        # Custody vs flow, as a running residual: a debit booked before its
+        # HTLC settles leaves a surplus that the later custody drop cancels
+        # (2026-12-10 iucrypto: debited 12:47, receiver held the HTLC to 17:59).
         dcust = (bc + ln) - (S["bc"] + S["ln"])
         cresid = dcust - (credits - debits)
-        summary.update(credits=credits, wd=debits, custody_resid=cresid)
-        if cresid < -CUSTODY_DROP_SAT:
-            event(f"🚨 v2 hot custody fell {fmt(-dcust)} sats (coinos2 {fmt(S['bc'])}→{fmt(bc)}, v2ln {fmt(S['ln'])}→{fmt(ln)}) "
-                  f"but users only withdrew {fmt(debits)} and deposited {fmt(credits)} — {fmt(-cresid)} unexplained. "
+        S["cust_carry"] = net_carry(S.get("cust_carry", []), cresid, CUSTODY_CARRY_S)
+        open_def = sum(e[1] for e in S["cust_carry"] if e[1] < 0)
+        summary.update(credits=credits, wd=debits, custody_resid=cresid, custody_open=sum(e[1] for e in S["cust_carry"]))
+        if cresid < 0 and open_def < -CUSTODY_DROP_SAT and not S.get("cust_paged"):
+            S["cust_paged"] = True
+            event(f"🚨 v2 hot custody fell {fmt(-dcust)} sats this tick (coinos2 {fmt(S['bc'])}→{fmt(bc)}, v2ln {fmt(S['ln'])}→{fmt(ln)}); "
+                  f"{fmt(-open_def)} of custody loss is unexplained by user withdrawals over the last 24 h. "
                   f"Check coinos2 sends and v2ln pays/withdrawals NOW; `sudo touch /srv/v2/locks/bitcoin.locked /srv/v2/locks/lightning.locked` stops withdrawals.")
+        elif open_def >= -CUSTODY_DROP_SAT:
+            S["cust_paged"] = False
     S["acct"] = acct
     if neg_b or neg_p:
         check("negative", True, f"🚨 v2 ledger: {len(neg_b) + len(neg_p)} negative balance(s): "
@@ -428,13 +471,20 @@ def desk_money():
 
 
 def velocity(pays):
-    """Rolling 60-min window of external withdrawals."""
-    win = [w for w in S.get("wd", []) if NOW - w[0] < 3600]
+    """Rolling 60-min window of external withdrawals, one entry per payment
+    record; a record the app later deleted (failed attempt, reversed) drops
+    out (2026-12-10: trucisco's retried 500k sends counted as 3.18M)."""
+    win = [w for w in S.get("wd", []) if NOW - w[0] < 3600 and len(w) > 4]
+    have = {w[4] for w in win}
     for p in pays:
         a = num(p.get("amount"))
-        if a < 0 and p.get("type") in EXTERNAL:
+        if a < 0 and p.get("type") in EXTERNAL and p.get("id") and p["id"] not in have:
             uid = p.get("aid") or p.get("uid")
-            win.append([num(p.get("created")) / 1000, uid, -a, None])
+            win.append([num(p.get("created")) / 1000, uid, -a, None, p["id"]])
+            have.add(p["id"])
+    if win:
+        alive = valkey_mget_raw([f"payment:{w[4]}" for w in win])
+        win = [w for w, raw in zip(win, alive) if raw]
     # remaining balance for the newest withdrawals (for the "emptied" test)
     fresh = [w for w in win if w[3] is None]
     if fresh:
@@ -443,7 +493,7 @@ def velocity(pays):
             w[3] = num(v)
     S["wd"] = win
     per = {}
-    for _, uid, amt, _ in win:
+    for _, uid, amt, _, _ in win:
         per[uid] = per.get(uid, 0) + amt
     total = sum(per.values())
     summary.update(wd_hour=total)
@@ -460,7 +510,7 @@ def velocity(pays):
     check("wd-total", total > TOTAL_HOUR_SAT,
           f"🚨 v2: {fmt(total)} sats of external withdrawals in the last hour across {len(per)} accounts (threshold {fmt(TOTAL_HOUR_SAT)}).",
           "✅ v2: hourly withdrawals back to normal.")
-    emptied = {uid for _, uid, amt, left in win if amt >= EMPTIED_MIN_SAT and left is not None and left < amt * 0.25}
+    emptied = {uid for _, uid, amt, left, _ in win if amt >= EMPTIED_MIN_SAT and left is not None and left < amt * 0.25}
     check("wd-emptied", len(emptied) >= EMPTIED_ACCOUNTS,
           f"🚨 v2: {len(emptied)} accounts emptied by external withdrawals within an hour — the Nov 26 takeover pattern. "
           f"Look at their logins/IPs; freeze with `sadd blacklist <uid> <username>`.",
