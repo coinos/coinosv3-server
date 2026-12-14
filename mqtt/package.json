@@ -1,0 +1,12 @@
+{
+  "name": "coinos-mqtt",
+  "private": true,
+  "type": "module",
+  "description": "mqtt.coinos.io: the broker coinos printers listen on for receipts",
+  "dependencies": {
+    "aedes": "0.51.3"
+  },
+  "devDependencies": {
+    "mqtt": "5.15.0"
+  }
+}
