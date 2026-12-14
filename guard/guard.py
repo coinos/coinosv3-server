@@ -382,6 +382,16 @@ def desk_money():
         # ruslantumarkin's 200,926 refunded withdrawal flagged as a credit bug).
         debit_ids = [pid for pid, v in rec_seen.items() if v[1] < 0]
         vanished = {pid for pid, raw in zip(debit_ids, valkey_mget_raw([f"payment:{pid}" for pid in debit_ids])) if not raw} if debit_ids else set()
+        # A self-deleted account (the app's "user self-deleted") takes its user record,
+        # balance and payment records with it: its vanished debits are not
+        # reversals, and whatever balance it left is gone by the owner's
+        # choice (2026-12-13: filtersikan withdrew 121,981, deleted the
+        # account, and paged as a -121,981 credit bug).
+        owners = sorted({rec_seen[pid][0] for pid in vanished} | {k for k in changed | set(S.get("ledger_carry", {})) if k not in acct})
+        gone = {k for k, raw in zip(owners, valkey_mget_raw([f"user:{k}" for k in owners])) if not raw} if owners else set()
+        for pid in [pid for pid in vanished if rec_seen[pid][0] in gone]:
+            rec_seen.pop(pid)
+            vanished.discard(pid)
         carry = S.get("ledger_carry", {})
         look = changed | set(carry) | {rec_seen[pid][0] for pid in vanished} | {p.get("aid") or p.get("uid") for p in pays}
         look.discard(None)
@@ -409,6 +419,11 @@ def desk_money():
                 # flow too, or the surplus it left would mask a real loss
                 debits -= v[3] if len(v) > 3 else 0
             r = (acct.get(k, 0) - old.get(k, 0)) - eff
+            if k in gone:
+                if r < -LEDGER_TICK_SAT:
+                    event(f"ℹ️ v2: {k[:8]} self-deleted with {fmt(-r)} sats still on it (stays in custody).")
+                carry.pop(k, None)
+                continue
             resid_total += r
             c = carry.get(k) or {"v": 0, "since": NOW, "paged": False}
             c["v"] += r
