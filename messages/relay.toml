@@ -32,12 +32,12 @@ max_message_bytes = 1150000
 [store]
 data = "/data"
 
-# Down from relay.coinos.io (strfry on desk, through cs's standing ssh tunnel
-# to it, relay-standby-tunnel.service): what other clients deliver there per
-# the old inbox lists lands here too. Down only: this relay never writes into
-# strfry (its write policy rate-limits by IP).
+# Down from relay.coinos.io (strfry on desk; since the 2026-12-04 rebuild cs has
+# no tunnel to desk, so over its public address): what other clients deliver
+# there per the old inbox lists lands here too. Down only: this relay never
+# writes into strfry (its write policy rate-limits by IP).
 [[sync]]
-url = "ws://127.0.0.1:17777"
+url = "wss://relay.coinos.io"
 direction = "down"
 filter = '{"kinds":[1059,10050,443,444,445,10051,30443,13302,13303,33301,33302]}'
 reconcile_seconds = 300

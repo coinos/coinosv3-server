@@ -20,12 +20,13 @@ install -m 755 ~/magnitude-build/release/magnitude-relay $STATE/messages/bin/
 docker compose -f ~/coinosv3-server/compose.yml --env-file ~/coinosv3-state/.env up -d --force-recreate messages
 ```
 
-Running now: 92f2440.
+Running now: 92f2440 (rebuilt 2026-12-14 after the 12-04 rebuild; `messages` is
+listed in cs `/etc/coinosv3/services.allow`).
 
 ## Ingress
 
-`messages.coinos.io` → `http://localhost:8794` in `~/.cloudflared/bitcoin.yml`
-(`sudo systemctl restart cloudflared-bitcoin`), DNS CNAME to the tunnel.
+`messages.coinos.io` → `http://localhost:8794` in `/srv/cloudflared/config.yml`
+(`cd /srv/cloudflared && sudo docker compose restart`), DNS CNAME to the tunnel.
 
 ## Operating
 
