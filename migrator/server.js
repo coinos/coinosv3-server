@@ -128,6 +128,26 @@ async function settle(s) {
   log(`migration ${s.id}: paid ${due} sat to ${s.dest.slice(0, 20)}…`);
 }
 
+// The float pays out by arkoor, so every payout adds a hop to its change; at
+// the server's max exit depth the coins can't be spent until a round renews
+// them, and nothing here did (2026-12-17: 358,696 sat stuck, six payouts
+// waiting). Flatten deep coins the way the app does, in a round of their own,
+// off the tick so a live round never holds up the loop.
+let flattening = false, flattenAt = 0;
+function flattenDeep() {
+  if (flattening || Date.now() - flattenAt < 30 * 60_000) return;
+  const deep = newW.deepCoins();
+  if (!deep.length) return;
+  if ((newW.state.actions || []).some((a) => a.type === 'refresh' && !['done', 'failed'].includes(a.step))) return;
+  flattening = true; flattenAt = Date.now();
+  const sat = deep.reduce((n, v) => n + v.amountSat, 0);
+  log(`float: renewing ${deep.length} deep coins (${sat} sat)`);
+  newW.refresh(deep.map((v) => v.id))
+    .then((id) => log(`float: renewal ${id} submitted`))
+    .catch((e) => log(`float: renewal failed: ${e.message}`))
+    .finally(() => { flattening = false; });
+}
+
 let ticking = false;
 async function tick() {
   if (ticking) return;
@@ -135,6 +155,7 @@ async function tick() {
   try {
     await oldW.sync().catch((e) => log('old sync: ' + e.message));
     await newW.sync().catch((e) => log('new sync: ' + e.message));
+    flattenDeep();
     credit();
     for (const s of Object.values(state.sessions)) {
       if (s.receivedSat > s.paidSat || s.inflight) await settle(s).catch((e) => log(`migration ${s.id}: ${e.message}`));
