@@ -607,7 +607,8 @@ const server = Bun.serve({
       if (!rateOk(ip)) return json({ error: 'rate limited' }, 429);
       const body = await req.json().catch(() => null);
       const ev = body?.event;
-      if (!ev || ![RES_KIND, OFFER_KIND].includes(ev.kind)) return json({ error: 'kind 23195/21001 events only' }, 400);
+      // 23196/23197: NIP-47 payment notifications a closed wallet's worker sends
+      if (!ev || ![RES_KIND, OFFER_KIND, 23196, 23197].includes(ev.kind)) return json({ error: 'kind 23195/23196/23197/21001 events only' }, 400);
       if (JSON.stringify(ev).length > 4096) return json({ error: 'event too large' }, 400);
       if (!verifyEvent(ev)) return json({ error: 'bad signature' }, 400);
       const eTag = (ev.tags || []).find((t) => t[0] === 'e')?.[1];
