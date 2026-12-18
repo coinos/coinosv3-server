@@ -2115,7 +2115,7 @@ Bun.serve({
         tag: 'payRequest',
         callback: `${PUBLIC_BASE}/lnurlp/${name}/cb?domain=${encodeURIComponent(domain)}`,
         minSendable: 1000,
-        maxSendable: 500000000,
+        maxSendable: 1000000000, // 1M sat (was 500k; 2026-12-18: v2ln→ark2-ln 5M channel, v2 migrations up to 1M)
         metadata: lnurlMeta(address),
         commentAllowed: 200,
         allowsNostr: true,
