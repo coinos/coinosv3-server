@@ -99,6 +99,28 @@ def fmt(n):
     return f"{int(round(n)):,}"
 
 
+def nft_stable(text):
+    """The ruleset minus what Docker rewrites on every container start: its
+    DOCKER* chains (port DNAT, per-container accepts) and the raw-table drop it
+    adds per container IP. DOCKER-USER stays (that is where rules get added by
+    hand), and so do the host's own tables, base chains and per-network
+    masquerades (those change only when a network is created)."""
+    out, skip = [], False
+    for line in text.splitlines():
+        s = line.strip()
+        if skip:
+            skip = s != "}"
+            continue
+        m = re.match(r"chain (\S+) \{", s)
+        if m and m.group(1).startswith("DOCKER") and m.group(1) != "DOCKER-USER":
+            skip = True
+            continue
+        if re.fullmatch(r'ip6? daddr \S+ iifname != "\S+" (counter )?drop', s):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def file_hash(paths):
     h = hashlib.sha256()
     for p in paths:
@@ -181,7 +203,7 @@ def tripwires():
     S["containers"] = sorted(names)
 
     # firewall + identity files
-    nft = hashlib.sha256(sh(["nft", "-s", "list", "ruleset"]).encode()).hexdigest()[:16]
+    nft = hashlib.sha256(nft_stable(sh(["nft", "-s", "list", "ruleset"])).encode()).hexdigest()[:16]
     ids = file_hash(["/etc/passwd", "/etc/group", "/etc/sudoers", "/etc/ssh/sshd_config",
                      "/root/.ssh/authorized_keys", "/home/adam/.ssh/authorized_keys"]
                     + sorted(os.path.join("/etc/sudoers.d", f) for f in os.listdir("/etc/sudoers.d"))
