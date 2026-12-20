@@ -397,7 +397,13 @@ def desk_money():
         prev_ms = int(S.get("ts", NOW - 300) * 1000)
         epoch_ms = S.setdefault("rec_epoch_ms", prev_ms)   # records before this were counted the old way
         since_ms = max(epoch_ms, int((NOW - RECORD_LOOKBACK_S) * 1000))
-        rec_seen = {pid: v for pid, v in S.get("rec_seen", {}).items() if v[2] > NOW - 6 * 3600}
+        # External sends are remembered for 8 days, not 6 h: a Lightning
+        # payment can be held that long before it fails, and its refund only
+        # matches the send while the send is still remembered (2026-12-20:
+        # iucrypto's 1,175,000 refunded after 11 h, taronakazumi's 868,000
+        # after 24 h, both paged as credit bugs).
+        rec_seen = {pid: v for pid, v in S.get("rec_seen", {}).items()
+                    if v[2] > NOW - (8 * 86400 if v[1] < 0 and len(v) > 3 and v[3] > 0 else 6 * 3600)}
         # A failed send the app reverses (lib/payments.ts reverse) deletes its
         # payment record and puts the debit back on the balance: a debit seen
         # earlier whose record vanished explains its refund (2026-12-08:
