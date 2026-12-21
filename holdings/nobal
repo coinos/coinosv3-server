@@ -1,0 +1,275 @@
+#!/bin/bash
+# node -pe stand-in (no node on the rebuilt desk): the arithmetic nobal uses —
+# Math.floor(...), (...).toFixed(5), Number('x')||0 — evaluated by python.
+node() { python3 - "$2" <<'PY'
+import math,sys,re
+e=sys.argv[1]; fixed='.toFixed(5)' in e
+e=e.replace('.toFixed(5)','').replace('Math.floor','math.floor').replace('||',' or ')
+e=re.sub(r"Number\('([^']*)'\)", lambda m: repr(float(m.group(1))) if m.group(1).strip() not in ('','null','None') else '0', e)
+v=eval(e)
+print('%.5f'%v if fixed else (int(v) if float(v)==int(float(v)) else v))
+PY
+}
+
+adjusted=false
+sats=100000000
+threshold=${1:-100000000}
+
+# === FAILSAFE: hardcoded balance thresholds + lock-file gate ===
+#
+# When a balance drops below its threshold, this script creates a sentinel
+# file at /home/adam/locks/<type>.locked. The file is bind-mounted into the
+# app container at /locks; lib/payments.ts:debit() checks for it on every
+# external send and refuses with "External withdrawals temporarily disabled".
+#
+# The site stays online — browse, receive, and internal user-to-user sends
+# all continue working. Only external withdrawals of the tripped asset are
+# blocked.
+#
+# The lock file lives outside the db so a db-write vector (the May 18
+# /gateway pattern) cannot disable it. Thresholds are hardcoded here so a
+# compromised db can't lower them either.
+#
+# Recovery: /home/adam/unlock.sh removes the lock files. nobal stays in its
+# in-memory "tripped" state for any asset it tripped, so re-launch it after
+# unlocking so it monitors from a clean state.
+#
+# Thresholds are read from /home/adam/.failsafe-config.env on every loop
+# iteration, so threshold.sh edits propagate within ~120s without needing
+# a nobal restart. Updates via /home/adam/scripts/threshold.sh keep the
+# env file and the db key in sync.
+
+# 2026-12-04 port to the rebuilt desk: paths under /srv/v2, root systemd service (nobal.service),
+# v2's Lightning node is v2ln, its hot wallet coinos2.
+# 2026-12-20: Liquid, peerswap and boltz are gone (columns removed). Everything
+# else coinos holds is shown too: desk's cl node, and cs's holdings read from
+# /var/lib/holdings/cs.json (written by /usr/local/sbin/holdings-cs on cs every
+# 2 min, fetched over ssh with the read-only key /root/.ssh/holdings_cs).
+# Those are display-only: the failsafe trips still guard v2ln and coinos2 alone.
+FAILSAFE_CONFIG=/srv/v2/failsafe-config.env
+FAILSAFE_LOG=/var/log/nobal/nobal-failsafe.log
+LOCK_DIR=/srv/v2/locks
+NOBAL_LOG=/var/log/nobal/nobal.log
+mkdir -p /var/log/nobal /srv/v2/data/funds
+
+mkdir -p "$LOCK_DIR"
+chmod 755 "$LOCK_DIR"
+
+# In-process trip flags so we only log heavy trip messages once per asset.
+declare -A tripped
+
+# Last-good cl values, carried forward on a transient empty/failed read so the
+# displayed total and the failsafe use the real recent level instead of 0.
+prev_lnc=""; prev_lnw=""; prev_lncl=""
+declare -A prev_cs; prev_dcl=""
+CS_KEY=/root/.ssh/holdings_cs
+CS_HOST=adam@192.168.1.95
+
+stamp() { date -Iseconds; }
+log()   { echo "$(stamp) $*" | tee -a "$FAILSAFE_LOG" >&2; }
+
+trip() {
+  local kind="$1"
+  local reason="$2"
+  if [[ -n "${tripped[$kind]:-}" ]]; then return; fi
+  tripped[$kind]=1
+
+  log "===================================================================="
+  log "${kind^^} FAILSAFE TRIPPED: $reason"
+  touch "$LOCK_DIR/${kind}.locked"
+  log "  created $LOCK_DIR/${kind}.locked"
+  log "  recovery: sudo unlock ${kind}   (or: sudo unlock all)"
+  log "===================================================================="
+}
+
+# Check one balance against its failsafe threshold and trip if below.
+# - Empty or non-numeric value => skip (likely transient RPC failure)
+# - Numeric value below threshold => trip the lock for that asset
+maybe_trip() {
+  local kind="$1"      # bitcoin | lightning
+  local value="$2"
+  local threshold="$3"
+  if [[ -z "$value" ]] || ! [[ "$value" =~ ^-?[0-9]+$ ]]; then
+    log "WARN: $kind balance '$value' not numeric, skipping failsafe check"
+    return
+  fi
+  if [[ "$value" -lt "$threshold" ]]; then
+    trip "$kind" "balance $value sats < threshold $threshold sats"
+  else
+    # Balance is at or above threshold — auto-recover if we're currently
+    # locked. Triggers when either the balance climbs back up OR the
+    # threshold gets lowered via threshold.sh. No manual unlock needed.
+    if [[ -f "$LOCK_DIR/${kind}.locked" ]]; then
+      log "$kind: balance $value sats >= threshold $threshold sats — auto-recovering (removing $LOCK_DIR/${kind}.locked)"
+      rm -f "$LOCK_DIR/${kind}.locked"
+      unset "tripped[$kind]"
+    fi
+  fi
+}
+
+while true
+do
+  # Reload thresholds from the env file every tick — single source of truth.
+  if [[ -f "$FAILSAFE_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$FAILSAFE_CONFIG"
+  else
+    log "WARN: $FAILSAFE_CONFIG missing — failsafe checks fail open this tick"
+    unset FAILSAFE_BITCOIN_THRESHOLD FAILSAFE_LIGHTNING_THRESHOLD
+  fi
+
+  # If a lock file got removed externally (e.g. unlock.sh), drop the
+  # in-memory tripped flag so we can re-trip if balance is still low.
+  # Saves having to restart nobal after every unlock.
+  for kind in bitcoin lightning; do
+    if [[ -n "${tripped[$kind]:-}" ]] && [[ ! -f "$LOCK_DIR/${kind}.locked" ]]; then
+      log "$kind: lock file cleared externally — resetting in-memory tripped flag"
+      unset "tripped[$kind]"
+    fi
+  done
+
+  f=/srv/v2/data/funds/$(date +"%m-%d-%y-%T").json
+  bf=/srv/v2/data/funds/balances_$(date +"%m-%d-%y-%T").json
+
+  # Capture cl listfunds; track success so we don't false-trip on a CL outage
+  cl_ok=0
+  if docker exec v2ln lightning-cli listfunds > $f 2>/dev/null && [[ -s $f ]]; then
+    cl_ok=1
+  fi
+
+  # Guard against the EMPTY-CHANNELS glitch: when cl is mid-reload/sync it can
+  # return valid JSON with an empty channels array. That made lnc/lnw compute to
+  # 0 and get recorded as a ~1.6 BTC phantom drop in nobal.log — and, worse,
+  # lnc=0 would trip the LIGHTNING FAILSAFE (disabling withdrawals) on a
+  # transient read. v2ln has ~4 channels (2026-12-05), so treat an implausibly low
+  # count as a failed read: carry nothing, skip the failsafe this tick.
+  if [[ $cl_ok -eq 1 ]]; then
+    nch=$(cat $f | jq -r '(.channels | length) // 0')
+    if [[ -z "$nch" ]] || ! [[ "$nch" =~ ^[0-9]+$ ]] || [[ "$nch" -lt 1 ]]; then
+      cl_ok=0
+      log "WARN: cl listfunds returned only ${nch:-0} channels (v2ln has ~4) — transient empty read, skipping lightning checks this iteration"
+    fi
+  fi
+
+  if [[ $cl_ok -eq 1 ]]; then
+    lnc=$(cat $f | jq -r '[.channels[] | select(.state == "CHANNELD_NORMAL") | .our_amount_msat] | add')
+    lnc=$(node -pe "Math.floor((${lnc:-0})/1000)")
+
+    lnw=$(cat $f | jq -r '[.outputs[] | .amount_msat] | add')
+    lnw=$(node -pe "Math.floor((${lnw:-0})/1000)")
+
+    # Funds in channels that have CLOSED but not yet swept back to the wallet.
+    # nobal historically only summed CHANNELD_NORMAL, so channel churn/closes
+    # looked like a drawdown. These are real, recoverable funds in transit that
+    # land in 'w' (or wherever they're swept) once the close matures.
+    #
+    # IMPORTANT: only count funds that are NOT ALREADY in 'w'. Two things can put
+    # a closing channel's balance into listfunds.outputs (the 'w' column):
+    #   1. A MUTUAL close (CLOSINGD_SIGEXCHANGE/COMPLETE) — its to_us output is a
+    #      plain wallet UTXO the instant the close tx is broadcast (even before
+    #      it confirms). scratch_txid == that output's txid.
+    #   2. A UNILATERAL close whose DELAYED_OUTPUT_TO_US has matured and been
+    #      swept — a new wallet UTXO appears and CLN flips the channel to
+    #      "All outputs resolved".
+    # In both cases the money is in 'w'; counting to_us_msat again in 'x' would
+    # DOUBLE-count. So we exclude a closing channel from 'x' when either (a) its
+    # scratch_txid is already a wallet output (catches mutual closes, which the
+    # old ONCHAIN-only guard missed — they're the observed double-count), or (b)
+    # it's an ONCHAIN channel with no unresolved outputs left (catches swept
+    # unilaterals; scratch_txid is the old commitment tx, not the sweep UTXO, so
+    # the txid check alone wouldn't drop these). What remains in 'x': unilateral
+    # closes whose to_us is still time-locked and genuinely absent from 'w'.
+    # Only feeds the displayed total — the per-asset failsafe trips still run on
+    # lnc/bc, so this can't mask a real shortfall.
+    outtxids=$(cat $f | jq -c '[.outputs[].txid]')
+    lncl=$(docker exec v2ln lightning-cli listpeerchannels 2>/dev/null | jq -r --argjson out "${outtxids:-[]}" '[.channels[] | select(.state != "CHANNELD_NORMAL" and .state != "CHANNELD_AWAITING_LOCKIN") | select(.state != "ONCHAIN" or ([.status[]? | contains("unresolved")] | any)) | select(.scratch_txid as $s | ($out | index($s)) == null) | .to_us_msat // 0] | add')
+    lncl=$(node -pe "Math.floor((${lncl:-0})/1000)")
+
+    # SECOND-STAGE glitch guard: the nch>=3 check above only proves channels are
+    # PRESENT, not that they read as CHANNELD_NORMAL. During a transient
+    # listfunds read (cl busy / slow pgcl query) cl can return the channels with
+    # their state momentarily absent/not-NORMAL, so the NORMAL-only sum collapses
+    # to 0 even though nch looks fine. Real lnc is ~148M and cannot leave in one
+    # 120s tick (the withdraw cap is single-digit M), so a computed 0 is a BAD
+    # READ, never a drain — and it was tripping the LIGHTNING FAILSAFE (creating
+    # /locks/lightning.locked) ~every 30-50 min, briefly blocking real
+    # withdrawals. Treat it like the failed-read path: carry last-good lnc and
+    # skip the lightning trip this tick. (Empty prev on first run -> lnc empty ->
+    # maybe_trip's non-numeric guard skips it, so we still never false-trip.)
+    if [[ "${lnc:-0}" -eq 0 ]]; then
+      log "WARN: cl lnc computed 0 with ${nch} channels present — transient read, carrying last-good lnc='${prev_lnc:-}', skipping lightning failsafe this tick"
+      lnc="$prev_lnc"
+    fi
+    prev_lnc=$lnc; prev_lnw=$lnw; prev_lncl=$lncl
+  else
+    # Transient failed/empty cl read: carry the last-good values (if any) rather
+    # than recording 0 (a phantom ~1.6 BTC drop) or false-tripping the failsafe.
+    lnc=$prev_lnc; lnw=$prev_lnw; lncl=$prev_lncl
+    log "WARN: cl listfunds unavailable, carrying last-good lightning values this iteration"
+  fi
+
+  # Bitcoin core balance
+  bc_raw=$(docker exec bc bitcoin-cli -rpcwallet=${WALLET:-coinos2} getbalance 2>/dev/null)
+  if [[ -n "$bc_raw" ]]; then
+    bc=$(echo "$bc_raw" | jq -r)
+    bc=$(node -pe "Math.floor((${bc:-0}) * $sats)")
+  else
+    unset bc
+    log "WARN: bitcoin-cli getbalance failed, skipping bitcoin check this iteration"
+  fi
+
+  if [[ "$adjusted" == false ]] && [[ -n "$bc" ]]; then
+    above=$( [[ "$bc" -gt "$threshold" ]] && echo true || echo false )
+    if [[ "$above" == "true" ]]; then
+      docker exec db valkey-cli set bitcoin:threshold "$threshold"
+      adjusted=true
+    fi
+  fi
+
+
+  # === FAILSAFE CHECKS ===
+  maybe_trip "lightning" "$lnc" "$FAILSAFE_LIGHTNING_THRESHOLD"
+  maybe_trip "bitcoin"   "$bc"  "$FAILSAFE_BITCOIN_THRESHOLD"
+
+  # --- display-only holdings (not failsafe inputs) ---
+  # d: desk's cl node (BOLT12 relay), channels + confirmed on-chain. Its
+  #    unconfirmed outputs are ghosts of never-locked-in channels, not money.
+  dcl=$(docker exec cl lightning-cli listfunds 2>/dev/null | jq -r '([.channels[] | select(.state == "CHANNELD_NORMAL") | .our_amount_msat] | add // 0) + ([.outputs[] | select(.status == "confirmed") | .amount_msat] | add // 0) | . / 1000 | floor' 2>/dev/null)
+  if [[ "$dcl" =~ ^[0-9]+$ ]]; then prev_dcl=$dcl; else dcl=$prev_dcl; log "WARN: cl listfunds unavailable, carrying last-good d"; fi
+
+  # cs: n = Lightning (ark2-ln + bcln: channels, on-chain, closes in flight)
+  #     a = Ark (ark2 rounds wallet + unspent vtxo pool + registrar float + migrator float)
+  #     s = coins migrated users left on the retired Ark server (6M+, not
+  #         spendable without exits): shown, not in t
+  csj=$(timeout 20 ssh -T -i $CS_KEY -o UserKnownHostsFile=/root/.ssh/known_hosts_cs -o BatchMode=yes -o ConnectTimeout=10 $CS_HOST 2>/dev/null)
+  csts=$(echo "$csj" | jq -r '.ts // 0' 2>/dev/null)
+  if [[ "$csts" =~ ^[0-9]+$ ]] && (( $(date +%s) - csts < 600 )); then
+    for k in ark2ln_chan ark2ln_wallet ark2ln_closing bcln_chan bcln_wallet bcln_closing ark2_rounds ark2_pool names_float mig_float mig_deposits; do
+      v=$(echo "$csj" | jq -r ".$k // empty")
+      if [[ "$v" =~ ^[0-9]+$ ]]; then prev_cs[$k]=$v; else log "WARN: cs $k unreadable, carrying last-good"; fi
+    done
+  else
+    log "WARN: cs holdings unavailable or stale (ts '${csts:-}'), carrying last-good n/a/s"
+  fi
+  csv() { echo "${prev_cs[$1]:-0}"; }
+  csln=$(( $(csv ark2ln_chan) + $(csv ark2ln_wallet) + $(csv ark2ln_closing) + $(csv bcln_chan) + $(csv bcln_wallet) + $(csv bcln_closing) ))
+  ark=$(( $(csv ark2_rounds) + $(csv ark2_pool) + $(csv names_float) + $(csv mig_float) ))
+  stuck=$(csv mig_deposits)
+
+  total=$(( ${lnc:-0} + ${lnw:-0} + ${bc:-0} + ${lncl:-0} + ${dcl:-0} + ${csln:-0} + ${ark:-0} ))
+
+  lnc_b=$(node -pe "((${lnc:-0}) / $sats).toFixed(5)")
+  lnw_b=$(node -pe "((${lnw:-0}) / $sats).toFixed(5)")
+  bc_b=$(node -pe "((${bc:-0}) / $sats).toFixed(5)")
+  lncl_b=$(node -pe "((${lncl:-0}) / $sats).toFixed(5)")
+  dcl_b=$(node -pe "((${dcl:-0}) / $sats).toFixed(5)")
+  csln_b=$(node -pe "((${csln:-0}) / $sats).toFixed(5)")
+  stuck_b=$(node -pe "((${stuck:-0}) / $sats).toFixed(5)")
+  ark_b=$(node -pe "((${ark:-0}) / $sats).toFixed(5)")
+  total_b=$(node -pe "($total / $sats).toFixed(5)")
+
+  # x (closing-channel funds in transit) is usually 0 — only show it when non-zero.
+  xcol=""; [[ "${lncl:-0}" -ne 0 ]] && xcol="x $lncl_b"
+  echo $(date +"%m-%d-%y %H:%M:%S") c $lnc_b w $lnw_b b $bc_b $xcol d $dcl_b n $csln_b a $ark_b t $total_b s $stuck_b | tee -a "$NOBAL_LOG"
+  sleep 120
+done
