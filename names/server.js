@@ -983,6 +983,10 @@ async function circularPick() {
   for (const out of chans) {
     for (const back of chans) {
       if (out === back || out.peer_id !== back.peer_id) continue;
+      // the peer's fee on the way back in: a channel priced to keep outsiders
+      // off (v2ln's toward us: 100 sat + 5%) is no route for a top-up
+      const r = back.updates?.remote;
+      if (!r || Number(r.fee_proportional_millionths) > 2_000 || Number(r.fee_base_msat) > 10_000) continue;
       const cap = Math.min(
         Math.floor((out.spendable_msat ?? 0) / 1000) - 10_000,
         Math.floor((back.receivable_msat ?? 0) / 1000) - 10_000);
@@ -1002,10 +1006,12 @@ async function payCircular(bolt11, pick) {
   const dec = await ln.call('decode', { string: bolt11 });
   const amtMsat = Number(dec.amount_msat?.msat ?? dec.amount_msat);
   if (!amtMsat) throw new Error('circular pay needs an amount');
-  const gossip = await ln.call('listchannels', { short_channel_id: pick.back.short_channel_id });
-  const ret = (gossip.channels || []).find((c) => c.source === pick.back.peer_id);
-  if (!ret) throw new Error('no gossip for the return channel');
-  const feeMsat = Number(ret.base_fee_millisatoshi) + Math.ceil((amtMsat * ret.fee_per_millionth) / 1e6);
+  // the return hop's fee and delay from the channel itself (the peer's last
+  // channel_update), not gossip: an unannounced channel has none
+  const r = pick.back.updates?.remote;
+  if (!r) throw new Error('no channel_update from the peer for the return channel');
+  const ret = { delay: Number(r.cltv_expiry_delta) };
+  const feeMsat = Number(r.fee_base_msat) + Math.ceil((amtMsat * Number(r.fee_proportional_millionths)) / 1e6);
   const finalDelay = dec.min_final_cltv_expiry || 18;
   await ln.call('sendpay', {
     route: [
