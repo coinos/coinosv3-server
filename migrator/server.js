@@ -238,6 +238,15 @@ Bun.serve({
           return json({ step: a.step, vout, confs: a.confs ?? null, error: a.lastError || null });
         }
         if (req.method === 'GET' && p === '/admin/float-address') return json({ address: newW.address() });
+        // float liquidity by Lightning: an invoice into the float (the ASP's
+        // own node pays it over a circular route); the sync tick claims it
+        if (req.method === 'POST' && p === '/admin/topup') {
+          const { sat } = await req.json().catch(() => ({}));
+          if (!(Number(sat) >= 1000)) return json({ error: 'amount too small' }, 400);
+          const a = await newW.createLnInvoice(Math.floor(Number(sat)), 'migrator float top-up');
+          log(`float top-up invoice for ${Math.floor(Number(sat))} sat`);
+          return json({ invoice: a.invoice, paymentHash: a.paymentHash });
+        }
       }
       return json({ error: 'not found' }, 404);
     } catch (e) {
