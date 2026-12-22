@@ -27,6 +27,7 @@ What it watches, chosen for what actually cost money:
   * Ark money path on cs: ark2 rounds wallet / vtxo pool, stuck Lightning
     sends, captaind risk lines, both watchtowers' sync, migrator holds and
     float, names forwarder.
+  * disk space on both hosts.
   * host tripwires: SSH logins by an unknown key or by password, new
     containers, firewall/sudoers/passwd/authorized_keys changes.
 
@@ -74,6 +75,7 @@ EMPTIED_ACCOUNTS = 5            # ... by this many accounts in 60 min
 ROUNDS_LOW_SAT = 1_000_000      # ark2 rounds wallet
 MIGRATOR_FLOAT_LOW = 1_000_000
 WATCHMAN_LAG = 6                # blocks
+DISK_LOW_GB = 25                # free space ordinary (non-root) processes can use
 
 
 def log(m):
@@ -174,6 +176,19 @@ def guarded(name, fn):
             traceback.print_exc()
         if n == 3:
             event(f"⚠️ guard on {HOST}: the '{name}' check has failed 3 times in a row: {str(e)[:300]}")
+
+
+# ---- disk space (both hosts) ----------------------------------------------
+def disk():
+    # f_bavail leaves out root's reserve: postgres and the relays hit zero first
+    for mp in ["/"] + sorted(p for p in ("/mnt/sda", "/mnt/t9") if os.path.ismount(p)):
+        st = os.statvfs(mp)
+        gb = st.f_bavail * st.f_frsize / 1e9
+        if mp == "/":
+            summary["disk_free_gb"] = round(gb)
+        check(f"disk:{mp}", gb < DISK_LOW_GB,
+              f"🚨 {HOST}: only {gb:.0f} GB free on {mp}. The databases stop writing when it runs out.",
+              f"✅ {HOST}: {gb:.0f} GB free on {mp} again.")
 
 
 # ---- host tripwires (both hosts) ------------------------------------------
@@ -767,6 +782,7 @@ def main():
         return
 
     guarded("tripwires", tripwires)
+    guarded("disk", disk)
     if HOST == "desk":
         guarded("nobal", desk_nobal)
         guarded("unmatched-outflow", desk_unmatched)
