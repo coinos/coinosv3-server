@@ -1209,12 +1209,18 @@ function kickRetry() { if (retryTicking) retryAgain = true; else tick().catch(()
 // on bcln, out of the float to the payee's ark address.
 const SWEEP = { minSat: 1_000, ...(CFG.lnLegacy?.sweep || {}) };
 let sweepInflight = null; // { hash, sat, at }
+let asLnId = null; // the ASP's own Lightning node
 const legacyStatus = { spendableSat: null, lastSweepAt: null, lastError: null };
 async function sweepLegacy() {
   if (!lnLegacy || !fwd) return;
+  // Only a channel to the ASP's node leads to the float, and the payment goes
+  // down one of them. Adding up every channel jammed the sweep from 12-21 to
+  // 12-23: bcln's channel to cl held 88k, so each try asked for 525k down a
+  // 437k channel, bcln stayed full, and the OCEAN payouts behind it failed.
+  asLnId ||= (await ln.call('getinfo')).id;
   const chans = ((await lnLegacy.call('listpeerchannels')).channels || [])
-    .filter((c) => c.state === 'CHANNELD_NORMAL' && c.peer_connected);
-  const spendable = chans.reduce((n, c) => n + Math.floor((c.spendable_msat ?? 0) / 1000), 0);
+    .filter((c) => c.state === 'CHANNELD_NORMAL' && c.peer_connected && c.peer_id === asLnId);
+  const spendable = Math.max(0, ...chans.map((c) => Math.floor((c.spendable_msat ?? 0) / 1000)));
   legacyStatus.spendableSat = spendable;
   if (sweepInflight) {
     // the HTLC sits until the float claims it, which its sync drives
