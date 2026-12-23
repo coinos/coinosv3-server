@@ -24,6 +24,7 @@ import { isIP } from 'node:net';
 import { SimplePool } from 'nostr-tools/pool';
 import { verifyEvent } from 'nostr-tools/pure';
 import webpush from 'web-push';
+import { isScamText } from './scam-text.js'; // the app's own rule: a copy of coinosv3/src/scam-text.js
 
 // crude per-IP publish limiter: 20/min is far above a wallet's real reply rate
 const pubRate = new Map();
@@ -308,6 +309,7 @@ function onNotifyEvent(ev) {
   // gets what it needs to say who and what — an excerpt, and whether it
   // answers a post (e tag) or just names the person.
   if (ev.kind === 1) {
+    if (isScamText(ev.content)) return; // a crypto-drop pitch: the app hides it, the phone stays quiet
     const ps = (ev.tags || []).filter((t) => t[0] === 'p' && t[1]).map((t) => t[1]);
     const reply = (ev.tags || []).some((t) => t[0] === 'e' && t[1]);
     const extra = { from: ev.pubkey, reply, text: String(ev.content || '').replace(/\s+/g, ' ').slice(0, 140) };
