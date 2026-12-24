@@ -139,9 +139,8 @@ export async function fetchPreview(str) {
 // follow it. Same guards as previews: public hosts only, rechecked after every
 // redirect, a capped body. Only that one path, only JSON; null when unusable.
 export const LNURLP_PATH = /^\/\.well-known\/lnurlp\/[A-Za-z0-9._+-]{1,64}$/;
-export async function fetchLnurlPay(str, fetchFn = fetch, resolve = publicUrl) {
-  let u = await resolve(str);
-  if (!u || u.protocol !== 'https:' || !LNURLP_PATH.test(u.pathname)) return null;
+// GET a JSON object with those guards; null when unusable.
+async function guardedJson(u, fetchFn, resolve) {
   for (let hop = 0; u && hop < MAX_HOPS; hop++) {
     let res;
     try {
@@ -159,12 +158,38 @@ export async function fetchLnurlPay(str, fetchFn = fetch, resolve = publicUrl) {
       if (u && u.protocol !== 'https:') return null;
       continue;
     }
-    let d;
-    try { d = JSON.parse(await readCapped(res)); } catch { return null; }
-    if (!d || typeof d !== 'object') return null;
-    if (d.tag === 'payRequest' && typeof d.callback === 'string' && /^https:\/\//.test(d.callback)) return d;
-    if (String(d.status).toUpperCase() === 'ERROR') return { status: 'ERROR', reason: String(d.reason || 'error').slice(0, 300) };
-    return null;
+    try {
+      const d = JSON.parse(await readCapped(res));
+      return d && typeof d === 'object' ? d : null;
+    } catch { return null; }
   }
   return null;
+}
+const lnurlError = (d) => (String(d.status).toUpperCase() === 'ERROR' ? { status: 'ERROR', reason: String(d.reason || 'error').slice(0, 300) } : null);
+
+export async function fetchLnurlPay(str, fetchFn = fetch, resolve = publicUrl) {
+  const u = await resolve(str);
+  if (!u || u.protocol !== 'https:' || !LNURLP_PATH.test(u.pathname)) return null;
+  const d = await guardedJson(u, fetchFn, resolve);
+  if (!d) return null;
+  if (d.tag === 'payRequest' && typeof d.callback === 'string' && /^https:\/\//.test(d.callback)) return d;
+  return lnurlError(d);
+}
+
+// Step two, the invoice, for a host whose callback the browser can't read
+// either (api.shakepay.com sends no CORS header, 2026-12-24). `params` are
+// what fetchLnurlPay got, so the only URL ever asked is the one the address
+// itself names; the caller chooses just the standard LUD-06/12, NIP-57 fields.
+export async function fetchLnurlInvoice(params, q, fetchFn = fetch, resolve = publicUrl) {
+  const amount = Number(q.amount);
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount < Number(params.minSendable) || amount > Number(params.maxSendable))
+    return { status: 'ERROR', reason: 'amount out of range' };
+  const u = await resolve(params.callback);
+  if (!u || u.protocol !== 'https:') return null;
+  u.searchParams.set('amount', String(amount));
+  for (const [k, max] of [['nostr', 6000], ['lnurl', 1000], ['comment', Math.min(1000, Number(params.commentAllowed) || 0)]])
+    if (q[k] && q[k].length <= max) u.searchParams.set(k, q[k]);
+  const d = await guardedJson(u, fetchFn, resolve);
+  if (!d) return null;
+  return lnurlError(d) || (typeof d.pr === 'string' && /^ln[a-z0-9]{20,4000}$/i.test(d.pr) ? { pr: d.pr } : null);
 }

@@ -27,7 +27,7 @@ import { HDKey } from '@scure/bip32';
 import { mnemonicToSeedSync } from '@scure/bip39';
 import { lnBackend } from '../bridge/ln.js';
 import { ArkManager } from '../coinosv3/src/ark/manager.js';
-import { fetchPreview, fetchLnurlPay } from './preview.js';
+import { fetchPreview, fetchLnurlPay, fetchLnurlInvoice } from './preview.js';
 import { dnsUpdate } from './dns-update.js';
 import { translate, translateDeepl, languages } from './translate.js';
 import { decodeAddress, arkIdFromServerPubkey } from '../coinosv3/src/ark/proto.js';
@@ -1627,6 +1627,16 @@ Bun.serve({
         hit = { d, until: Date.now() + (d?.tag ? 300_000 : 30_000) };
         lnurlFetches.set(target, hit);
         if (lnurlFetches.size > 2000) lnurlFetches.delete(lnurlFetches.keys().next().value);
+      }
+      // With &amount= (msat): the invoice too, from the callback those
+      // parameters name. Never cached, each one is a payment of its own.
+      if (hit.d?.tag && url.searchParams.has('amount')) {
+        const q = Object.fromEntries(url.searchParams);
+        const r = await fetchLnurlInvoice(hit.d, q).catch(() => null);
+        return new Response(JSON.stringify(r || { status: 'ERROR', reason: "couldn't get an invoice from that address" }), {
+          status: r?.pr ? 200 : r ? 400 : 502,
+          headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' },
+        });
       }
       return new Response(JSON.stringify(hit.d || { status: 'ERROR', reason: "couldn't reach that address" }), {
         status: hit.d?.tag ? 200 : hit.d ? 404 : 502,
