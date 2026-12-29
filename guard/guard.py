@@ -331,7 +331,8 @@ def effect_of(p):
     a = num(p.get("amount"))
     if a < 0:
         return a - num(p.get("fee")) - num(p.get("ourfee")) - num(p.get("tip"))
-    return a
+    # a receipt's record holds the tip apart from its amount; the balance got both
+    return a + num(p.get("tip"))
 
 
 def records_of(acct, since_ms):
@@ -455,7 +456,7 @@ def desk_money():
                         out = -a + num(p.get("fee")) + num(p.get("tip"))
                         debits += out
                     elif not is_swept_credit(p):
-                        credits += a
+                        credits += e
                 rec_seen[pid] = [k, e, NOW, out]
             for pid in [pid for pid in vanished if rec_seen.get(pid, [None])[0] == k]:
                 v = rec_seen.pop(pid)
