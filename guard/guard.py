@@ -5,14 +5,14 @@ Replaces the pile of desk cron monitors lost in the 2026-12-04 rebuild
 (solvency-watch, float-monitor, bcln-balance-monitor, exploit-watch, ...)
 with one root cron job per host that knows the CURRENT layout:
 
-  desk  v2: hot wallet bitcoind `coinos2`, Lightning node `v2ln`, ledger in
+  desk  v2: hot wallet bitcoind `coinos3`, Lightning node `v2ln`, ledger in
         valkey `db`; nobal (systemd) is the withdrawal circuit breaker.
   cs    v3: ark2.coinos.io (ark2-captaind/-pg/-ln/-watchmand), the old
         ark.coinos.io watchtower (coins still live until migrated), the
         migrator, the names registrar.
 
 What it watches, chosen for what actually cost money:
-  * outflow nobody asked for: every coinos2 send and every v2ln payment
+  * outflow nobody asked for: every coinos3 send and every v2ln payment
     must belong to a v2 payment record (Dec 4: stolen keys emptied the
     wallets directly, no app involved).
   * custody vs ledger flow: hot custody may only fall by what users
@@ -309,7 +309,7 @@ EXTERNAL = {"bitcoin", "lightning", "bolt12", "liquid"}
 
 
 def custody():
-    b = jsh(["docker", "exec", "bc", "bitcoin-cli", "-rpcwallet=coinos2", "getbalances"])["mine"]
+    b = jsh(["docker", "exec", "bc", "bitcoin-cli", "-rpcwallet=coinos3", "getbalances"])["mine"]
     bc = round((b["trusted"] + b["untrusted_pending"] + b.get("immature", 0)) * 1e8)
     lf = jsh(["docker", "exec", "v2ln", "lightning-cli", "listfunds"])
     if not lf.get("channels"):
@@ -366,15 +366,17 @@ def net_carry(entries, amount, horizon):
 
 def is_swept_credit(p):
     """credit-swept.ts books deposits that landed in the retired coinos-old
-    wallet; their sats reached coinos2 earlier through the sweeper."""
+    wallet; their sats reached coinos3 earlier through the sweeper."""
     ref = str(p.get("ref") or p.get("hash") or "")
     if p.get("type") != "bitcoin" or not re.match(r"^[0-9a-f]{64}:\d+$", ref):
         return False
-    try:
-        sh(["docker", "exec", "bc", "bitcoin-cli", "-rpcwallet=coinos2", "gettransaction", ref.split(":")[0]], 15)
-        return False
-    except Exception:
-        return True
+    for w in ("coinos3", "coinos2"):  # coinos2 = hot wallet until 2026-12-27
+        try:
+            sh(["docker", "exec", "bc", "bitcoin-cli", f"-rpcwallet={w}", "gettransaction", ref.split(":")[0]], 15)
+            return False
+        except Exception:
+            pass
+    return True
 
 
 def username(uid):
@@ -395,7 +397,7 @@ def desk_money():
     for m in (bmap, pmap):
         for k, v in m.items():
             acct[k] = acct.get(k, 0) + v
-    summary.update(coinos2=bc, v2ln=ln, liabilities=liab, debits=len(pays))
+    summary.update(coinos3=bc, v2ln=ln, liabilities=liab, debits=len(pays))
 
     if "acct" in S and not FIRST:
         old = S["acct"]
@@ -507,9 +509,9 @@ def desk_money():
         summary.update(credits=credits, wd=debits, custody_resid=cresid, custody_open=sum(e[1] for e in S["cust_carry"]))
         if cresid < 0 and open_def < -CUSTODY_DROP_SAT and not S.get("cust_paged"):
             S["cust_paged"] = True
-            event(f"🚨 v2 hot custody fell {fmt(-dcust)} sats this tick (coinos2 {fmt(S['bc'])}→{fmt(bc)}, v2ln {fmt(S['ln'])}→{fmt(ln)}); "
+            event(f"🚨 v2 hot custody fell {fmt(-dcust)} sats this tick (coinos3 {fmt(S['bc'])}→{fmt(bc)}, v2ln {fmt(S['ln'])}→{fmt(ln)}); "
                   f"{fmt(-open_def)} of custody loss is unexplained by user withdrawals over the last 24 h. "
-                  f"Check coinos2 sends and v2ln pays/withdrawals NOW; `sudo touch /srv/v2/locks/bitcoin.locked /srv/v2/locks/lightning.locked` stops withdrawals.")
+                  f"Check coinos3 sends and v2ln pays/withdrawals NOW; `sudo touch /srv/v2/locks/bitcoin.locked /srv/v2/locks/lightning.locked` stops withdrawals.")
         elif open_def >= -CUSTODY_DROP_SAT:
             S["cust_paged"] = False
     S["acct"] = acct
@@ -576,9 +578,9 @@ def velocity(pays):
 
 
 def desk_unmatched():
-    """Every coinos2 send / v2ln payment must have a v2 payment record."""
+    """Every coinos3 send / v2ln payment must have a v2 payment record."""
     since = S.get("tx_since", NOW - 3600)
-    txs = jsh(["docker", "exec", "bc", "bitcoin-cli", "-rpcwallet=coinos2", "listtransactions", "*", "200"])
+    txs = jsh(["docker", "exec", "bc", "bitcoin-cli", "-rpcwallet=coinos3", "listtransactions", "*", "200"])
     sends = {}
     for t in txs:
         if t["category"] == "send" and t["time"] > since and t.get("confirmations", 0) >= 0:
@@ -592,7 +594,7 @@ def desk_unmatched():
             continue
         amt = sum(-o["amount"] for o in outs)
         addrs = ", ".join(sorted({o.get("address", "?") for o in outs}))[:200]
-        event(f"🚨 coinos2 sent {fmt(amt * 1e8)} sats to {addrs} in {txid} and no v2 payment record matches. "
+        event(f"🚨 coinos3 sent {fmt(amt * 1e8)} sats to {addrs} in {txid} and no v2 payment record matches. "
               f"If you didn't send it, stop withdrawals: `sudo touch /srv/v2/locks/bitcoin.locked`.")
     S["seen_tx"] = sorted(seen)[-500:]
     S["tx_since"] = NOW - 600
@@ -747,7 +749,9 @@ def send(msg, profile=None):
     if HOST == "desk":
         # the app container has no copy of the sender; drop it next to node_modules
         sh(["docker", "cp", "/usr/local/lib/coinos-guard/send.js", f"{cont}:{path}"])
-    env = ["-e", f"GUARD_SK={sk}", "-e", f"GUARD_TO={ADAM}", "-e", f"GUARD_RELAYS={RELAYS}"]
+    # by name only: docker reads the value from our environment, so the key is never on a command line or in an error
+    os.environ["GUARD_SK"] = sk
+    env = ["-e", "GUARD_SK", "-e", f"GUARD_TO={ADAM}", "-e", f"GUARD_RELAYS={RELAYS}"]
     env += ["-e", f"GUARD_PROFILE={profile}"] if profile else ["-e", f"GUARD_MSG={msg}"]
     ok = False
     for _ in range(2):
@@ -757,8 +761,9 @@ def send(msg, profile=None):
             ok = True
             break
         except Exception as e:
-            log(f"dm failed: {e}")
+            log(f"dm failed: {str(e).replace(sk, '<key>')}")
     try:
+        tok = "\0"
         tok, chat = open(f"{ETC}/telegram").read().split()
         sh(["curl", "-s", "-m", "15", "-o", "/dev/null", "-w", "%{http_code}", "-H", "content-type: application/json",
             "-d", json.dumps({"chat_id": chat, "text": msg or ""}), f"https://api.telegram.org/bot{tok}/sendMessage"])
@@ -766,7 +771,7 @@ def send(msg, profile=None):
     except FileNotFoundError:
         pass
     except Exception as e:
-        log(f"telegram failed: {e}")
+        log(f"telegram failed: {str(e).replace(tok, '<token>')}")
     return ok
 
 
