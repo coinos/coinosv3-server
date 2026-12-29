@@ -335,6 +335,20 @@ def effect_of(p):
     return a + num(p.get("tip"))
 
 
+def fee_refunds(rec_seen, recs):
+    """Routing fee handed back when a send settles: v2 reserves the maximum
+    fee, then rewrites the record with the fee really paid and returns the
+    rest to the balance (2026-12-29: vicecitylabs2's 2,862). Only the fee may
+    differ; any other rewrite stays unexplained. Yields (id, account, sats)."""
+    for p in recs:
+        v = rec_seen.get(p.get("id"))
+        if not v or len(v) < 4 or v[1] >= 0 or num(p.get("amount")) >= 0 or p.get("type") not in EXTERNAL:
+            continue
+        back, reserved = effect_of(p) - v[1], v[4] if len(v) > 4 else 0
+        if 0 < back <= reserved and num(p.get("fee")) == reserved - back:
+            yield p["id"], v[0], back
+
+
 def records_of(acct, since_ms):
     """The account's newest payment records created after since_ms."""
     ids = valkey("lrange", f"{acct}:payments", "0", "30").split()
@@ -439,11 +453,20 @@ def desk_money():
             rec_seen.pop(pid)
             vanished.discard(pid)
         carry = S.get("ledger_carry", {})
-        look = changed | set(carry) | {rec_seen[pid][0] for pid in vanished} | {p.get("aid") or p.get("uid") for p in pays}
+        # only sends whose fee was still a reservation when first seen can shrink
+        open_ids = [pid for pid, v in rec_seen.items() if len(v) > 4 and v[4] > 0 and pid not in vanished]
+        settled = [json.loads(raw) for raw in valkey_mget_raw([f"payment:{pid}" for pid in open_ids]) if raw and raw.startswith("{")] if open_ids else []
+        refunds = {}
+        for pid, k, back in fee_refunds(rec_seen, settled):
+            refunds[k] = refunds.get(k, 0) + back
+            v = rec_seen[pid]
+            rec_seen[pid] = [v[0], v[1] + back, v[2], v[3] - back, 0]
+        look = changed | set(refunds) | set(carry) | {rec_seen[pid][0] for pid in vanished} | {p.get("aid") or p.get("uid") for p in pays}
         look.discard(None)
         resid_total, credits, debits = 0, 0, 0
         for k in sorted(look, key=lambda k: -abs(acct.get(k, 0) - old.get(k, 0)))[:400]:
-            eff = 0
+            eff = refunds.get(k, 0)
+            debits -= refunds.get(k, 0)
             for p in records_of(k, since_ms):
                 pid = p.get("id")
                 if not pid or pid in rec_seen:
@@ -457,7 +480,7 @@ def desk_money():
                         debits += out
                     elif not is_swept_credit(p):
                         credits += e
-                rec_seen[pid] = [k, e, NOW, out]
+                rec_seen[pid] = [k, e, NOW, out, num(p.get("fee")) if out and not p.get("ref") else 0]
             for pid in [pid for pid in vanished if rec_seen.get(pid, [None])[0] == k]:
                 v = rec_seen.pop(pid)
                 eff -= v[1]
