@@ -191,6 +191,40 @@ def disk():
               f"✅ {HOST}: {gb:.0f} GB free on {mp} again.")
 
 
+# ---- v2's backups and live copies (cs) --------------------------------------
+V2_BACKUPS = "/mnt/t9/v2-backup"
+V2_BACKUP_MAX_H = {"ln": 3, "db": 30, "arc": 30, "relay": 30}
+
+
+def newest_age_h(files, kind, now):
+    """Hours since the newest finished backup of this kind (None: there is none)."""
+    t = [m for n, m in files if n.startswith(kind + "-") and n.endswith(".gpg")]
+    return (now - max(t)) / 3600 if t else None
+
+
+def cs_v2_backups():
+    files = [(e.name, e.stat().st_mtime) for e in os.scandir(V2_BACKUPS)]
+    for kind, limit in V2_BACKUP_MAX_H.items():
+        age = newest_age_h(files, kind, time.time())
+        check(f"v2backup:{kind}", age is None or age > limit,
+              f"⚠️ cs: v2's '{kind}' backup is " + ("missing" if age is None else f"{age:.0f} h old") + ". See /var/log/v2-backup.log on desk.",
+              f"✅ cs: v2's '{kind}' backup is fresh again.")
+
+    def lagging(key, up, what):
+        n = 0 if up else S.setdefault("v2copy", {}).get(key, 0) + 1
+        S.setdefault("v2copy", {})[key] = n
+        check(f"v2copy:{key}", n >= 3, f"⚠️ cs: the live copy of v2's {what} has not been following desk for 15 minutes.",
+              f"✅ cs: the live copy of v2's {what} follows desk again.")
+
+    def out(cmd):
+        try:
+            return sh(cmd)
+        except Exception:
+            return ""
+    lagging("db", "master_link_status:up" in out("docker exec db-standby valkey-cli info replication </dev/null"), "balances")
+    lagging("pgcl", "streaming" in out("docker exec pgcl-standby psql -U lightning -d lightning -Atc 'select status from pg_stat_wal_receiver' </dev/null"), "older Lightning node (cl)")
+
+
 # ---- host tripwires (both hosts) ------------------------------------------
 def tripwires():
     # SSH logins: allowed key fingerprints live in /etc/coinos-guard/ssh-keys
@@ -819,6 +853,7 @@ def main():
     else:
         guarded("ark2", cs_ark)
         guarded("migrator+names", cs_migrator_names)
+        guarded("v2-backups", cs_v2_backups)
 
     # daily summary at 16:00 UTC (also proves the guard is alive)
     day = time.strftime("%Y-%m-%d", time.gmtime())

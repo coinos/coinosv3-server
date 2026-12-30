@@ -1,0 +1,67 @@
+#!/bin/bash
+# desk -> cs: encrypted v2 backups. Runs on desk as root (cron.d/v2-backup).
+# Only the public key is here; the private half is on Adam's laptop / password manager.
+#   v2-backup keys   node keys + channel recovery files, only when they changed (every 5 min)
+#   v2-backup ln     v2ln database (hourly)
+#   v2-backup db     balances (valkey) + cl's postgres + mint + configs (nightly)
+#   v2-backup arc    payment archive (kvrocks) (nightly)
+#   v2-backup relay  relay.coinos.io events (nightly)
+set -euo pipefail; umask 077
+K=/etc/v2-backup; FPR=$(cat $K/fpr); W=/root/v2-backup-work; mkdir -p $W; what=${1:?}
+exec 9>/run/v2-backup.$what.lock; flock -n 9 || exit 0
+T=$(mktemp -d $W/$what.XXXXXX); trap 'rm -rf "$T"' EXIT
+trap 'echo "$(date -u +%FT%TZ) $what FAILED at line $LINENO"' ERR
+say(){ echo "$(date -u +%FT%TZ) $what $*"; }
+CS="ssh -i $K/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$K/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=20 adam@192.168.1.95"
+# $T/out, built completely beforehand -> encrypted file on cs, checksum compared
+send(){ local n=$1 h r; [ "$(stat -c %s $T/out)" -gt 1000 ] || { say "FAILED $n: next to nothing to send"; exit 1; }; r=$(gpg --homedir $K/gpg --batch --quiet --trust-model always --compress-algo none -e -r $FPR | tee >(sha256sum | cut -c1-64 > $T/.sha) | $CS put "$n"); sleep 0.3; h=$(cat $T/.sha); [ "$r" = "ok $h" ] || { say "FAILED $n: '$r'"; exit 1; }; [ "$($CS commit "$n" "$h" </dev/null)" = filed ] || { say "FAILED to file $n"; exit 1; }; say "sent $n"; }
+stamp=$(date -u +%Y%m%dT%H%M%SZ); V=/srv/v2/data
+# Copy v2ln's sqlite without taking a lock on it (a lock can stall lightningd):
+# copy, and accept the copy only if the file did not change meanwhile.
+lncopy(){ local f=$V/lightning/bitcoin/lightningd.sqlite3 a b i; for i in $(seq 300); do
+  a=$(stat -c '%y %s' $f); if [ ! -e $f-journal ]; then cp $f $T/lightningd.sqlite3; b=$(stat -c '%y %s' $f)
+  if [ "$a" = "$b" ] && [ ! -e $f-journal ]; then
+    [ "$(python3 -c "import sqlite3;print(sqlite3.connect('file:$T/lightningd.sqlite3?mode=ro&immutable=1',uri=True).execute('pragma quick_check').fetchone()[0])" 2>&1)" = ok ] && return 0; fi; fi; sleep 0.2; done; say "FAILED: no quiet moment to copy v2ln's database"; exit 1; }
+case $what in
+keys)
+  L="srv/v2/data/lightning/bitcoin/hsm_secret srv/v2/data/lightning/bitcoin/emergency.recover srv/v2/data/lightning/config"
+  for f in hsm_secret emergency.recover; do p=$(find /srv/coinos/lightning -maxdepth 3 -name $f | head -1); [ -n "$p" ] && L="$L ${p#/}"; done
+  h=$(cd / && cat $L | sha256sum | cut -c1-64); [ "$h" = "$(cat $K/keys.last 2>/dev/null)" ] && exit 0
+  tar -C / -c $L | zstd -q > $T/out; send keys-$stamp.tar.zst.gpg < $T/out; echo $h > $K/keys.last ;;
+ln)
+  lncopy; tar -C $T -c lightningd.sqlite3 | zstd -q -T4 > $T/out; send ln-$stamp.tar.zst.gpg < $T/out ;;
+db)
+  c="docker exec -i db valkey-cli"; last=$($c lastsave </dev/null); $c bgsave </dev/null >/dev/null 2>&1 || true
+  for i in $(seq 300); do [ "$($c lastsave </dev/null)" != "$last" ] && break; sleep 2; done
+  [ "$($c lastsave </dev/null)" != "$last" ] || { say "FAILED: valkey did not save"; exit 1; }
+  ln $V/db/dump.rdb $T/dump.rdb
+  docker exec pgcl pg_dump -U lightning -Fc -Z1 lightning </dev/null > $T/cl-postgres.dump; [ -s $T/cl-postgres.dump ]
+  for m in mint-old mint-v2; do python3 -c "import sqlite3,sys;s=sqlite3.connect('file:/srv/mint/data/$m/mint.sqlite3?mode=ro',uri=True);d=sqlite3.connect('$T/$m.sqlite3');s.backup(d);d.close()"; done
+  for w in $(docker exec bc bitcoin-cli listwallets </dev/null | tr -d '[]", \n' | sed 's/coinos/ coinos/g'); do docker exec bc bitcoin-cli -rpcwallet=$w backupwallet /home/bitcoin/.bitcoin/bk-$w.dat </dev/null; mv /srv/coinos/bitcoin/bk-$w.dat $T/wallet-$w.dat; done
+  cd /; P=$(ls -d srv/v2/compose.yml srv/v2/.env srv/v2/*.env srv/v2/coinos-server srv/v2/coinos-ui/.env srv/v2/locks srv/v2/tor srv/v2/data/db/valkey.conf srv/v2/data/archive-kv/kvrocks.conf srv/v2/data/funds srv/v2/data/uploads srv/coinos/compose.yml srv/coinos/bc-ro srv/mint srv/strfry/strfry.conf srv/strfry/write-policy.pl srv/cloudflared etc/coinos-lockdown.rules etc/wireguard etc/cron.d etc/systemd/system etc/coinos-guard var/lib/coinos-guard usr/local/sbin 2>/dev/null || true)
+  tar -C / --ignore-failed-read --warning=no-file-changed --exclude='*/node_modules' --exclude='srv/mint/data' --exclude='etc/v2-backup/key' --exclude='srv/v2/coinos-server/req' --exclude='srv/v2/coinos-server/core.*' -cf $T/host.tar $P 2>$T/tar.err || [ $? = 1 ]
+  tar -C $T -c dump.rdb cl-postgres.dump mint-old.sqlite3 mint-v2.sqlite3 host.tar $(cd $T; ls wallet-*.dat) | zstd -q -T4 -3 > $T/out; send db-$stamp.tar.zst.gpg < $T/out ;;
+arc)
+  D=$V/archive-kv; python3 - $D <<'P'
+import socket,sys,re,time,subprocess
+ip=subprocess.check_output(['docker','inspect','arc','-f','{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'],text=True).split()[0]
+pw=re.search(r'(?m)^requirepass\s+(\S+)',open(sys.argv[1]+'/kvrocks.conf').read())
+s=socket.create_connection((ip,6379),10); f=s.makefile('rb')
+def c(*a):
+    s.sendall(b'*%d\r\n'%len(a)+b''.join(b'$%d\r\n%s\r\n'%(len(x),x) for x in (y.encode() for y in a))); l=f.readline()
+    if l[:1]==b'-': sys.exit('kvrocks: '+l.decode()[:80])
+    if l[:1]==b'$': n=int(l[1:]); return f.read(n+2).decode()
+    return l.decode()
+if pw: c('AUTH',pw[1])
+t0=int(time.time())-1; c('BGSAVE')
+for _ in range(300):
+    i=c('INFO','persistence'); 
+    if 'bgsave_in_progress:0' in i and int(re.search(r'last_bgsave_time:(-?\d+)',i)[1])>=t0:
+        sys.exit(0 if 'last_bgsave_status:ok' in i else 'kvrocks backup failed')
+    time.sleep(1)
+sys.exit('kvrocks backup timed out')
+P
+  tar -C $D -c backup kvrocks.conf | zstd -q -T4 -1 > $T/out; send arc-$stamp.tar.zst.gpg < $T/out ;;
+relay)
+  docker exec -i sf sh -c 'cd /app && ./strfry compact -' </dev/null 2>$T/err | zstd -q -T4 -3 > $T/out; send relay-$stamp.mdb.zst.gpg < $T/out ;;
+esac

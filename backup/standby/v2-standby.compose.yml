@@ -1,0 +1,25 @@
+# Live copies of v2's databases on desk. Read-only followers: they never write back.
+# Taking over is a manual step: see /mnt/t9/v2-standby/README.md
+name: v2standby
+services:
+  db-standby:
+    image: sha256:14f60b5f0d0bbbe159894d5752507c90d52fa3ad89469a0d47a3e1f15d2f388e
+    container_name: db-standby
+    command: ["valkey-server", "/etc/valkey/valkey.conf"]
+    env_file: conf/db.env
+    volumes:
+      - {type: bind, source: /mnt/t9/v2-standby/db, target: /data, bind: {create_host_path: false}}
+      - {type: bind, source: /mnt/t9/v2-standby/conf/valkey.conf, target: /etc/valkey/valkey.conf, read_only: true}
+    mem_limit: 10g
+    restart: unless-stopped
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "2"}}
+  pgcl-standby:
+    image: sha256:15a6963a27aefe97d9677e47473dfc94a75fe2ae49ec299585da630656248c47
+    container_name: pgcl-standby
+    environment: {PGDATA: /var/lib/postgresql/18/docker}
+    command: [postgres]
+    volumes:
+      - {type: bind, source: /mnt/t9/v2-standby/pgcl, target: /var/lib/postgresql, bind: {create_host_path: false}}
+    mem_limit: 2g
+    restart: unless-stopped
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "2"}}

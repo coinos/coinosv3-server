@@ -1,0 +1,17 @@
+name: replproxy
+services:
+  repl-proxy:
+    image: nginx:alpine
+    container_name: repl-proxy
+    restart: always
+    volumes: ["./nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["10.77.0.1:16379:16379", "10.77.0.1:15432:15432"]
+    networks: [v2, closeout]
+    mem_limit: 128m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: 5m, max-file: "2"}}
+networks:
+  v2: {external: true, name: v2_default}
+  closeout: {external: true, name: closeout_default}

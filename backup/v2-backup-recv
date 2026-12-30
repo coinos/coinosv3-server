@@ -1,0 +1,18 @@
+#!/bin/bash
+# cs: the only thing desk's backup key can run (forced command). Adds files, never overwrites, reads or deletes.
+# Two steps, so a transfer that is cut off never passes for a backup: "put NAME" stores NAME.part and answers
+# with its checksum; "commit NAME SHA" files it, only if the sender saw its own stream end with that checksum.
+umask 077; D=/mnt/t9/v2-backup; set -f; set -- $SSH_ORIGINAL_COMMAND
+mountpoint -q /mnt/t9 || { echo "drive not mounted"; exit 1; }
+[[ "$2" =~ ^(keys|ln|db|arc|relay)-[0-9]{8}T[0-9]{6}Z\.(tar|mdb)\.zst\.gpg$ ]] || { echo refused; exit 1; }
+f=$D/$2; [ -e "$f" ] && { echo exists; exit 1; }
+case $1 in
+put)
+  [ -e "$f.part" ] && { echo exists; exit 1; }
+  [ $(df --output=avail -BG $D | tail -1 | tr -dc 0-9) -gt 80 ] || { echo "disk full"; exit 1; }
+  h=$(tee "$f.part" | sha256sum | cut -c1-64) && [ -s "$f.part" ] && sync "$f.part" && echo "$h" > "$f.sum.part" && echo "ok $h" ;;
+commit)
+  [ -s "$f.part" ] && [ "$3" = "$(cat "$f.sum.part" 2>/dev/null)" ] || { echo mismatch; exit 1; }
+  chmod 400 "$f.part" && mv -n "$f.part" "$f" && rm -f "$f.sum.part" && echo filed ;;
+*) echo refused; exit 1 ;;
+esac

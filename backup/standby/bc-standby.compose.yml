@@ -1,0 +1,20 @@
+name: bcstandby
+services:
+  bc-standby:
+    image: ghcr.io/coinos/bitcoin:32.1
+    container_name: bc-standby
+    command: ["-datadir=/home/bitcoin/.bitcoin", "-conf=/ro/bitcoin.conf"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 10m
+    mem_limit: 8g
+    cpus: 6
+    logging: {driver: json-file, options: {max-size: 20m, max-file: "3"}}
+    volumes:
+      - {type: bind, source: /mnt/t9/bc-standby/data, target: /home/bitcoin/.bitcoin, bind: {create_host_path: false}}
+      - {type: bind, source: /mnt/t9/bitcoin/blocks, target: /home/bitcoin/.bitcoin/blocks, bind: {create_host_path: false}}
+      - {type: bind, source: /mnt/t9/bitcoin/chainstate, target: /home/bitcoin/.bitcoin/chainstate, bind: {create_host_path: false}}
+      - {type: bind, source: /mnt/t9/bitcoin/indexes, target: /home/bitcoin/.bitcoin/indexes, bind: {create_host_path: false}}
+      - {type: bind, source: /mnt/t9/bc-standby/ro, target: /ro, read_only: true, bind: {create_host_path: false}}

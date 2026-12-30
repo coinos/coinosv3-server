@@ -1,0 +1,6 @@
+#!/bin/bash
+# cs, root, daily: drop old backups. The newest 5 of each kind always stay, however old they are.
+cd /mnt/t9/v2-backup || exit 1
+keep(){ ls -1 $1-*.gpg 2>/dev/null | sort | head -n -5 | while read f; do [ -n "$(find "$f" -mmin +$2)" ] && rm -f -- "$f" && echo "$(date -u +%FT%TZ) pruned $f"; done; }
+keep keys 43200; keep ln 4320; keep db 20160; keep arc 7200; keep relay 5760
+find . -name '*.part' -mmin +1440 -delete
