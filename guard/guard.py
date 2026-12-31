@@ -203,6 +203,11 @@ def newest_age_h(files, kind, now):
 
 
 def cs_v2_backups():
+    gone = not os.path.ismount("/mnt/t9")
+    check("t9", gone, "🚨 cs: the external drive (/mnt/t9) has dropped off. v2's backups and live copies are stopped until it is mounted again.",
+          "✅ cs: the external drive is back.")
+    if gone:
+        return
     files = [(e.name, e.stat().st_mtime) for e in os.scandir(V2_BACKUPS)]
     for kind, limit in V2_BACKUP_MAX_H.items():
         age = newest_age_h(files, kind, time.time())
