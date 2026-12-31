@@ -8,7 +8,7 @@ const mqtt = (await import("mqtt")).default;
 let server, port;
 const tokens = { "good.token.x": "alice" };
 beforeAll(async () => {
-  const aedes = makeBroker({ checkToken: async (u, t) => tokens[t] === u });
+  const aedes = makeBroker({ checkToken: async (u, t) => tokens[t] === u, sharedOk: ["alice", "bob"] });
   server = createServer(aedes.handle);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   port = server.address().port;
@@ -33,6 +33,11 @@ test("every master password spelling logs a printer in", async () => {
     const c = await connect("alice", pw);
     c.end(true);
   }
+});
+
+test("the shared password works only for the printers listed", async () => {
+  await expect(connect("carol", "MPJzfq97")).rejects.toThrow();
+  await expect(connect("admin", "MPJzfq97ab!!!!")).rejects.toThrow();
 });
 
 test("wrong passwords, bad names and the server name with a master password are refused", async () => {

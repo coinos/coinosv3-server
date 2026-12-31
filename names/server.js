@@ -58,12 +58,21 @@ const TTL = 300;                 // record TTL: BIP-353 wallets cache by this
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
+// addresses refused outright (config `blockedIps`, kept out of the repo)
+const BLOCKED_IPS = new Set(CFG.blockedIps || []);
+
 // names that must never be claimable
 const RESERVED = new Set([
   'admin', 'administrator', 'root', 'hal', 'halwallet', 'www', 'mail', 'help',
   'support', 'info', 'pay', 'payments', 'wallet', 'staging', 'names', 'api',
   'user', 'users', 'coinos', 'nostr', 'ark', 'test', 'dev', 'security', 'abuse',
 ]);
+// Names that read as an official coinos account ("coinossecurity" was taken on
+// 2026-12-30 to phish the operator under a genuine coinos.io address). Nobody
+// may newly take one; an account that already holds one keeps it.
+const OFFICIAL = 'admin|administrator|support|security|secure|help|helpdesk|team|official|staff|service|services|verify|verification|verified|mod|moderator|info|contact|recovery|recover|refund|refunds|alert|alerts|billing|system|root|owner|dev|ops|abuse|legal|compliance|update|updates|notice|bot';
+const OFFICIAL_RE = new RegExp(`^(the)?(c[o0][i1l]n[o0]s(io)?(${OFFICIAL})|(${OFFICIAL})c[o0][i1l]n[o0]s(io)?)[0-9]*$`);
+const official = (name) => OFFICIAL_RE.test(name.replace(/[._-]/g, ''));
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,29}$/;
 // What a NEW name may be: letters and digits, 2–24 — coinos v2's rule
 // (/^[\p{L}\p{N}]{2,24}$/u there), held to ASCII because a name is a DNS
@@ -1492,6 +1501,7 @@ Bun.serve({
     if (/^\/(?:\.well-known\/)?lnurlp\//.test(url.pathname) && url.search.indexOf('?', 1) > 0) url.search = tolerantParams(url.search).toString();
     if (req.method === 'OPTIONS') return json({});
     const ip = req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || 'local';
+    if (BLOCKED_IPS.has(ip)) return new Response('blocked', { status: 403 });
 
     // ---- point of sale (helpers above settleLoop) ----
     if (url.pathname === '/pos/ws') {
@@ -1893,7 +1903,7 @@ Bun.serve({
         return json({ name: m[1], domain, taken: true, pubkey: rec.pubkey, manager: rec.manager || null, created: rec.created || rec.updated || null, uri: rec.uri, noffer: rec.noffer?.raw || null, lno: rec.lno || null, granted });
       }
       const invalid = !NEW_NAME_RE.test(m[1]) && !npubPrefixOwner(m[1]);
-      const reserved = RESERVED.has(m[1]) || !NAME_RE.test(m[1]) || invalid || await takenByCoinosUser(domain, m[1]);
+      const reserved = RESERVED.has(m[1]) || official(m[1]) || !NAME_RE.test(m[1]) || invalid || await takenByCoinosUser(domain, m[1]);
       return json({ name: m[1], domain, taken: reserved, reserved, ...(invalid ? { invalid: true } : {}) });
     }
 
@@ -2485,6 +2495,7 @@ Bun.serve({
 
       const key = `${name}@${domain}`;
       const existing = state.names[key];
+      if (!existing && !granted && official(name)) return json({ error: 'name is reserved' }, 400);
       // owner OR the manager key the owner nominated may update a record
       if (existing && existing.pubkey !== auth.pubkey && existing.manager !== auth.pubkey) {
         return json({ error: 'name is taken' }, 409);

@@ -5,14 +5,17 @@
 // printer logs in with its username and a master password baked into its
 // firmware, or with a coinos v2 token.
 //
-// The master passwords are public (the printer source is on GitHub) and
-// belong to a breached family, so they only get a device what it needs: read
+// The master passwords are public (the printer source is on GitHub): strangers
+// used them to listen to other accounts' receipts, so since 2026-12-30 they
+// work only for the accounts in MQTT_SHARED_OK, the printers already in use,
+// until those are updated to log in with a token. A device gets what it needs: read
 // its own topic and post heartbeats to it. Commands a printer obeys (pay:,
 // creds:, update:, reboot:, msg:) are refused from anyone but the server
 // account, which has its own secret: otherwise anyone could print fake
 // receipts on a merchant's counter or rewrite a printer's WiFi and account.
 //
 // Env: MQTT_SERVER_PASSWORD (required, the secret for SERVER_USER),
+// MQTT_SHARED_OK (usernames, comma separated; none by default),
 // MQTT_PORT (1883), MQTT_HOST (0.0.0.0), COINOS_API (https://coinos.io/api).
 
 import { createServer } from "node:net";
@@ -77,7 +80,10 @@ async function v2Token(username, token) {
   return ok;
 }
 
-export function makeBroker({ checkToken = v2Token } = {}) {
+const SHARED_OK = (process.env.MQTT_SHARED_OK || "").split(",").map((n) => n.trim()).filter(Boolean);
+
+export function makeBroker({ checkToken = v2Token, sharedOk = SHARED_OK } = {}) {
+  const shared = new Set(sharedOk);
   const aedes = aedesFactory({ concurrency: 200, heartbeatInterval: 60_000 });
 
   aedes.authenticate = (client, username, password, done) => {
@@ -96,7 +102,9 @@ export function makeBroker({ checkToken = v2Token } = {}) {
     }
     client.topic = username;
     if (MASTER.includes(pw)) {
+      if (!shared.has(username)) return fail("shared password");
       client.role = "device";
+      client.shared = true;
       return done(null, true);
     }
     checkToken(username, pw).then((ok) => {
@@ -126,7 +134,7 @@ export function makeBroker({ checkToken = v2Token } = {}) {
     done(null);
   };
 
-  aedes.on("client", (c) => log("connect", c.role, JSON.stringify(c.topic || SERVER_USER), c.conn?.remoteAddress));
+  aedes.on("client", (c) => log("connect", c.role, JSON.stringify(c.topic || SERVER_USER), c.conn?.remoteAddress, c.shared ? "shared password" : ""));
   aedes.on("clientDisconnect", (c) => log("disconnect", c.role, JSON.stringify(c.topic || SERVER_USER)));
   return aedes;
 }
