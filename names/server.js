@@ -1431,7 +1431,7 @@ async function drainWebhooks() {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ ...item.payload, ...(hook.secret ? { secret: hook.secret } : {}) }),
-            redirect: 'error',
+            redirect: 'error', decompress: false,
             signal: ctl.signal,
           });
           clearTimeout(t);

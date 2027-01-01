@@ -11,6 +11,12 @@ import { promises as dns } from 'node:dns';
 const MAX_BODY = 512 * 1024;
 const TIMEOUT_MS = 7000;
 const MAX_HOPS = 4;
+// Never unpack a stranger's compressed body: a broken Brotli page ran code in
+// this process on 2027-01-01 (CVE-2026-111497, Bun <= 1.4.3). We ask for plain
+// bytes and leave anything else packed, whatever version of Bun runs this.
+export const RAW = { decompress: false };
+const PLAIN = { 'accept-encoding': 'identity' };
+const isPacked = (res) => !/^(|identity)$/i.test((res.headers.get('content-encoding') || '').trim());
 const UA = 'Mozilla/5.0 (compatible; coinos-link-preview/1.0; +https://coinos.io)';
 
 const isPrivate4 = (ip) => {
@@ -113,7 +119,8 @@ export async function fetchPreview(str) {
       res = await fetch(u.href, {
         redirect: 'manual',
         signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1', 'accept-language': 'en' },
+        ...RAW,
+        headers: { ...PLAIN, 'user-agent': UA, accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1', 'accept-language': 'en' },
       });
     } catch { return null; }
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
@@ -123,7 +130,7 @@ export async function fetchPreview(str) {
       u = await publicUrl(next);
       continue;
     }
-    if (!res.ok) return null;
+    if (!res.ok || isPacked(res)) { try { await res.body?.cancel(); } catch {} return null; }
     const type = (res.headers.get('content-type') || '').toLowerCase();
     if (!/text\/html|application\/xhtml/.test(type)) { try { await res.body?.cancel(); } catch {} return null; }
     const html = await readCapped(res);
@@ -147,7 +154,8 @@ async function guardedJson(u, fetchFn, resolve) {
       res = await fetchFn(u.href, {
         redirect: 'manual',
         signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: { 'user-agent': 'Mozilla/5.0 (compatible; coinos-lnurl/1.0; +https://coinos.io)', accept: 'application/json' },
+        ...RAW,
+        headers: { ...PLAIN, 'user-agent': 'Mozilla/5.0 (compatible; coinos-lnurl/1.0; +https://coinos.io)', accept: 'application/json' },
       });
     } catch { return null; }
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
@@ -158,6 +166,7 @@ async function guardedJson(u, fetchFn, resolve) {
       if (u && u.protocol !== 'https:') return null;
       continue;
     }
+    if (isPacked(res)) { try { await res.body?.cancel(); } catch {} return null; }
     try {
       const d = JSON.parse(await readCapped(res));
       return d && typeof d === 'object' ? d : null;
