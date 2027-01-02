@@ -466,7 +466,11 @@ export function pictureKind(b) {
 export async function fetchPicture(src, fetchFn = fetch) {
   let url = src;
   for (let hop = 0; hop < 5; hop++) {
-    const res = await fetchFn(url, { redirect: 'manual', signal: AbortSignal.timeout(PIC_FETCH_MS), headers: { 'User-Agent': 'coinos-vmedia', Accept: 'image/*,*/*;q=0.5' } });
+    // the bytes as sent: a stranger's server doesn't get to run our decompressors
+    const res = await fetchFn(url, { redirect: 'manual', decompress: false, signal: AbortSignal.timeout(PIC_FETCH_MS),
+      headers: { 'User-Agent': 'coinos-vmedia', Accept: 'image/*,*/*;q=0.5', 'Accept-Encoding': 'identity' } });
+    const enc = res.headers.get('content-encoding');
+    if (enc && enc !== 'identity') { try { await res.body?.cancel(); } catch {} return null; }
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       try { await res.body?.cancel(); } catch {}
       let to = null;
