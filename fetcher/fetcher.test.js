@@ -1,4 +1,5 @@
 import { test, expect } from 'bun:test';
+import { rmSync, symlinkSync } from 'node:fs';
 import { handle } from './server.js';
 import { fetcherClient, cleanPreview } from './client.js';
 import { vetWebhookUrl, postWebhook } from '../names/preview.js';
@@ -31,4 +32,13 @@ test('cleanPreview passes on nothing odd', () => {
 test('webhooks only go to public https hosts', async () => {
   for (const u of ['http://example.com/', 'https://127.0.0.1/', 'https://[::1]/', 'https://10.0.0.1/', 'https://a:b@example.com/', 'https://x.local/', 'nonsense'])
     { expect(await vetWebhookUrl(u)).toBeTruthy(); expect(await postWebhook(u, {})).toStartWith('refused'); }
+});
+test('the two talk over a socket file, and a link in its place is not followed', async () => {
+  const sock = `/tmp/fetcher-${crypto.randomUUID()}.sock`, link = `${sock}.link`;
+  const s = Bun.serve({ unix: sock, fetch: (r) => handle(r, { webhook: async () => 'ok' }) });
+  symlinkSync(sock, link);
+  expect(await fetcherClient(sock).postWebhook('https://a.b/', {})).toBe('ok');
+  await expect(fetcherClient(link).postWebhook('https://a.b/', {})).rejects.toThrow('not a socket');
+  await expect(fetcherClient('/tmp/nosuch.sock').postWebhook('https://a.b/', {})).rejects.toThrow();
+  s.stop(true); rmSync(link); rmSync(sock, { force: true });
 });

@@ -8,6 +8,7 @@
 #   $STATE/live/config.json       $STATE/live/data/       (TURN key; streams and their recordings)
 #   $STATE/messages/bin/magnitude-relay  $STATE/messages/data/  (see messages/README.md)
 #   $STATE/dns/keys.conf          $STATE/dns/storage/     (TSIG keys; zones, journal, DNSSEC keys — see dns/README.md)
+#   $STATE/fetcher/               (the fetcher's socket file; owned by 1000)
 #   $STATE/lngate/config.json     (token, each node's spending limits)
 
 # What every service that answers the public gets: no root, no capabilities,
@@ -35,27 +36,33 @@ services:
     command: bun names/server.js
     environment:
       NAMES_CONFIG: /etc/coinosv3/config.json
+      FETCHER_SOCKET: /run/fetcher/fetcher.sock
     volumes:
       - .:/app:ro
       - ${STATE:?set STATE in .env}/names/config.json:/etc/coinosv3/config.json:ro
       - ${STATE}/names/data:/data
+      - ${STATE}/fetcher:/run/fetcher:ro
     ports:
       - 127.0.0.1:8798:8798
-    networks: [net, fetch, gate]
+    networks: [net, gate]
     depends_on: [fetcher, lngate]
 
   # Opens strangers' addresses for the registrar (fetcher/server.js). No
   # secrets, no data, only the two files it runs; the host's firewall keeps
-  # its subnet off every private address.
+  # its subnet off every private address, and it shares a socket file with
+  # the registrar, not a network.
   fetcher:
     <<: *hardened
     image: ghcr.io/coinos/bun:1.4.5
     container_name: fetcher
     working_dir: /app
     command: bun fetcher/server.js
+    environment:
+      FETCHER_SOCKET: /run/fetcher/fetcher.sock
     volumes:
       - ./fetcher/server.js:/app/fetcher/server.js:ro
       - ./names/preview.js:/app/names/preview.js:ro
+      - ${STATE}/fetcher:/run/fetcher
     mem_limit: 512m
     cpus: 1
     networks: [fetch]

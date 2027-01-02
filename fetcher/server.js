@@ -4,6 +4,7 @@
 // Lightning sockets. So this runs by itself, in a container with no secrets,
 // no data and no way to our other machines (compose.yml, fetcher/README.md);
 // whatever a page does to it, there is nothing here to take.
+import { rmSync } from 'node:fs';
 import { fetchPreview, fetchLnurlPay, fetchLnurlInvoice, postWebhook, vetWebhookUrl } from '../names/preview.js';
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -30,6 +31,9 @@ export async function handle(req, jobs = JOBS) {
 }
 
 if (import.meta.main) {
-  Bun.serve({ port: Number(process.env.FETCHER_PORT || 8811), idleTimeout: 60, maxRequestBodySize: 64 * 1024, fetch: (req) => handle(req) });
+  // A socket file when given one (compose.yml), so there is no port to share a network for.
+  const unix = process.env.FETCHER_SOCKET;
+  if (unix) rmSync(unix, { force: true });
+  Bun.serve({ ...(unix ? { unix } : { port: Number(process.env.FETCHER_PORT || 8811), idleTimeout: 60 }), maxRequestBodySize: 64 * 1024, fetch: (req) => handle(req) });
   console.log(new Date().toISOString(), 'fetcher up');
 }

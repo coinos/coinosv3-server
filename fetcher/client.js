@@ -1,6 +1,8 @@
 // The registrar's side of fetcher/server.js. What comes back was written by a
 // stranger (or by a fetcher a stranger has taken over), so it is size-capped
 // and only the expected fields of the expected types are passed on.
+import { lstatSync } from 'node:fs';
+
 const MAX = 64 * 1024;
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
 const webUrl = (v) => (typeof v === 'string' && v.length <= 2048 && /^https?:\/\//i.test(v) ? v : '');
@@ -11,9 +13,17 @@ export function cleanPreview(r) {
   return out.url && (out.title || out.image) ? out : null;
 }
 
+// `base` is an http address, or the path of the socket file the two containers
+// share instead of a network: the host can't filter traffic inside one docker
+// network, so a taken-over fetcher would otherwise reach the registrar's port.
 export function fetcherClient(base, fetchFn = fetch) {
+  const unix = base.startsWith('/') ? base : null;
   async function ask(job, body, ms = 32_000) {
-    const res = await fetchFn(`${base}/${job}`, {
+    // The folder is the fetcher's to write in: a link there could lead to
+    // another service's socket.
+    if (unix && !lstatSync(unix).isSocket()) throw new Error('fetcher socket is not a socket');
+    const res = await fetchFn(`${unix ? 'http://fetcher' : base}/${job}`, {
+      ...(unix ? { unix } : {}),
       method: 'POST', redirect: 'error', decompress: false, signal: AbortSignal.timeout(ms),
       headers: { 'content-type': 'application/json', 'accept-encoding': 'identity' }, body: JSON.stringify(body),
     });

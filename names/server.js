@@ -54,7 +54,8 @@ const CFG = JSON.parse(readFileSync(process.env.NAMES_CONFIG
 // Strangers' pages are opened by fetcher/ (its own container, no secrets), not
 // in this process. Without `fetcher` in the config (tests, a dev machine) the
 // same code runs here.
-const { fetchPreview, fetchLnurlPay, fetchLnurlInvoice, postWebhook, vetWebhookUrl } = CFG.fetcher ? fetcherClient(CFG.fetcher) : direct;
+const FETCHER = process.env.FETCHER_SOCKET || CFG.fetcher;
+const { fetchPreview, fetchLnurlPay, fetchLnurlInvoice, postWebhook, vetWebhookUrl } = FETCHER ? fetcherClient(FETCHER) : direct;
 
 const DOMAIN = CFG.domain || 'coinos.io'; // the default domain for claims
 const PUBLIC_BASE = CFG.publicBase || 'https://names.coinos.io';
