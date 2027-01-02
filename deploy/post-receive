@@ -11,7 +11,7 @@ LOG=/home/adam/coinosv3-server-deploy.log
 MIRROR=/home/adam/git/coinosv3-server.git
 GITTR=git@git.gittr.space:npub1w27mc4aa6m0ufe3xs5z3m6qyr52gc0rglept7vqlwx4xeaf72tasnqz70r/coinosv3-server.git
 BARE=$(pwd)
-SERVICES="names nwcpush blossom live messages dns"
+SERVICES="registrar fetcher lngate nwcpush blossom live messages dns"
 
 while read -r oldrev newrev ref; do
   [ "$ref" = refs/heads/prod ] || continue
@@ -27,7 +27,7 @@ while read -r oldrev newrev ref; do
     git -C "$CHECKOUT" -c protocol.file.allow=always submodule update --init --force -q \
       || { echo "submodule update failed"; exit 1; }
     cd "$CHECKOUT" || exit 1
-    docker run --rm -v "$CHECKOUT":/app -w /app ghcr.io/coinos/bun:1.4.3 bun install --frozen-lockfile --production \
+    docker run --rm -v "$CHECKOUT":/app -w /app ghcr.io/coinos/bun:1.4.5 bun install --frozen-lockfile --production \
       || { echo "bun install failed"; exit 1; }
 
     # which services to restart: their own directory changed, or something
@@ -42,8 +42,11 @@ while read -r oldrev newrev ref; do
       else
         restart=""
         for s in $SERVICES; do echo "$changed" | grep -q "^$s/" && restart="$restart $s"; done
-        # names imports bridge/ln.js
-        echo "$changed" | grep -q '^bridge/ln\.js$' && case "$restart" in *names*) ;; *) restart="$restart names";; esac
+        # names/ runs as `registrar`; the fetcher shares its preview.js, and
+        # the registrar and lngate share bridge/ln.js
+        echo "$changed" | grep -qE '^(names/|bridge/ln\.js$|fetcher/client\.js$)' && case "$restart" in *registrar*) ;; *) restart="$restart registrar";; esac
+        echo "$changed" | grep -q '^names/preview\.js$' && case "$restart" in *fetcher*) ;; *) restart="$restart fetcher";; esac
+        echo "$changed" | grep -q '^bridge/ln\.js$' && case "$restart" in *lngate*) ;; *) restart="$restart lngate";; esac
       fi
     fi
     if [ -n "$restart" ]; then

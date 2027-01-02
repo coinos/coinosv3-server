@@ -1,0 +1,21 @@
+{
+  "token": "<32+ random characters, the same as in names>",
+  "nodes": {
+    "main": {
+      "path": "/cln/lightning-rpc",
+      "limits": {
+        "paySat": 1000000,
+        "hourSat": 3000000,
+        "daySat": 10000000
+      }
+    },
+    "legacy": {
+      "path": "/cln-legacy/lightning-rpc",
+      "limits": {
+        "paySat": 1000000,
+        "hourSat": 3000000,
+        "daySat": 10000000
+      }
+    }
+  }
+}

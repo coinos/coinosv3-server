@@ -2,15 +2,29 @@
   "port": 8798,
   "domain": "coinos.io",
   "domains": {
-    "coinos.io": { "zoneId": "REPLACE: Cloudflare zone id" }
+    "coinos.io": {
+      "zoneId": "REPLACE: Cloudflare zone id"
+    }
   },
   "publicBase": "https://names.example.com",
   "cfEmail": "REPLACE: Cloudflare account email",
   "cfKey": "REPLACE: Cloudflare API key",
   "stateFile": "/data/names.json",
   "dbFile": "/data/names.db",
-  "ln": { "kind": "socket", "path": "/cln/lightning-rpc", "payIndexKey": "lastPayIndex" },
-  "lnLegacy": { "kind": "socket", "path": "/cln-legacy/lightning-rpc", "payIndexKey": "lastPayIndexLegacy" },
+  "ln": {
+    "kind": "gate",
+    "url": "http://lngate:8810",
+    "node": "main",
+    "token": "<lngate token>",
+    "payIndexKey": "lastPayIndex"
+  },
+  "lnLegacy": {
+    "kind": "gate",
+    "url": "http://lngate:8810",
+    "node": "legacy",
+    "token": "<lngate token>",
+    "payIndexKey": "lastPayIndexLegacy"
+  },
   "forwarder": {
     "mnemonic": "REPLACE: the float wallet's BIP-39 mnemonic",
     "ark": "https://ark.example.com",
@@ -19,9 +33,16 @@
     "stateKey": "fwdArk",
     "retiredArkIds": []
   },
-  "push": { "url": "http://nwcpush:8797", "token": "REPLACE: shared with nwcpush's notifyToken" },
-  "welcome": { "sk": "REPLACE: hex nostr secret key for welcome DMs", "message": "Welcome!" },
+  "push": {
+    "url": "http://nwcpush:8797",
+    "token": "REPLACE: shared with nwcpush's notifyToken"
+  },
+  "welcome": {
+    "sk": "REPLACE: hex nostr secret key for welcome DMs",
+    "message": "Welcome!"
+  },
   "adminToken": "REPLACE: random string",
   "migrateToken": "REPLACE: random string, shared with coinos-server",
-  "rateExempt": []
+  "rateExempt": [],
+  "fetcher": "http://fetcher:8811"
 }

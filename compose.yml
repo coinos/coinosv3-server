@@ -8,9 +8,28 @@
 #   $STATE/live/config.json       $STATE/live/data/       (TURN key; streams and their recordings)
 #   $STATE/messages/bin/magnitude-relay  $STATE/messages/data/  (see messages/README.md)
 #   $STATE/dns/keys.conf          $STATE/dns/storage/     (TSIG keys; zones, journal, DNSSEC keys — see dns/README.md)
+#   $STATE/lngate/config.json     (token, each node's spending limits)
+
+# What every service that answers the public gets: no root, no capabilities,
+# nothing writable but its own data.
+x-hardened: &hardened
+  user: "1000:1000"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid"]
+  pids_limit: 200
+  restart: unless-stopped
+
 services:
-  names:
-    image: ghcr.io/coinos/bun:1.4.3
+  # The registrar. It faces the public, so it holds as little as possible: no
+  # Lightning socket (lngate), no fetching of strangers' pages (fetcher), no
+  # Cloudflare key (records live on our own DNS server).
+  # (The service was called `names` until the break-in of 2027-01-01; that
+  # container is kept as evidence under the old label.)
+  registrar:
+    <<: *hardened
+    image: ghcr.io/coinos/bun:1.4.5
     container_name: names
     working_dir: /app
     command: bun names/server.js
@@ -20,14 +39,45 @@ services:
       - .:/app:ro
       - ${STATE:?set STATE in .env}/names/config.json:/etc/coinosv3/config.json:ro
       - ${STATE}/names/data:/data
-      - ${CLN_RPC:?set CLN_RPC in .env}:/cln/lightning-rpc
-      - ${CLN_MUT_RPC:-/dev/null}:/cln-mut/lightning-rpc
-      # the first ASP's node (bcln), kept for the offers minted on it before 2026-12-04
-      - ${CLN_LEGACY_RPC:-/dev/null}:/cln-legacy/lightning-rpc
     ports:
       - 127.0.0.1:8798:8798
-    networks: [net]
-    restart: unless-stopped
+    networks: [net, fetch, gate]
+    depends_on: [fetcher, lngate]
+
+  # Opens strangers' addresses for the registrar (fetcher/server.js). No
+  # secrets, no data, only the two files it runs; the host's firewall keeps
+  # its subnet off every private address.
+  fetcher:
+    <<: *hardened
+    image: ghcr.io/coinos/bun:1.4.5
+    container_name: fetcher
+    working_dir: /app
+    command: bun fetcher/server.js
+    volumes:
+      - ./fetcher/server.js:/app/fetcher/server.js:ro
+      - ./names/preview.js:/app/names/preview.js:ro
+    mem_limit: 512m
+    cpus: 1
+    networks: [fetch]
+
+  # The Lightning nodes' sockets, behind an allowlist and spending limits
+  # (lngate/server.js). Reachable only from `gate`, which has no way out.
+  lngate:
+    <<: *hardened
+    image: ghcr.io/coinos/bun:1.4.5
+    container_name: lngate
+    working_dir: /app
+    command: bun lngate/server.js
+    environment:
+      LNGATE_CONFIG: /etc/coinosv3/config.json
+    volumes:
+      - ./lngate/server.js:/app/lngate/server.js:ro
+      - ./bridge/ln.js:/app/bridge/ln.js:ro
+      - ${STATE}/lngate/config.json:/etc/coinosv3/config.json:ro
+      - ${CLN_RPC:-/dev/null}:/cln/lightning-rpc
+      - ${CLN_LEGACY_RPC:-/dev/null}:/cln-legacy/lightning-rpc
+    mem_limit: 512m
+    networks: [gate]
 
   # BIP-353 records: Knot DNS, the hidden primary (dns/primary.conf). The
   # registrar updates it over `net`; ovh2's public secondary transfers from
@@ -52,7 +102,7 @@ services:
   # ark2.coinos.io (migrator/server.js): a deposit address on the old server
   # per migration, the same amount paid from a float on the new one.
   migrator:
-    image: ghcr.io/coinos/bun:1.4.3
+    image: ghcr.io/coinos/bun:1.4.5
     container_name: migrator
     working_dir: /app
     command: bun migrator/server.js
@@ -68,7 +118,7 @@ services:
     restart: unless-stopped
 
   nwcpush:
-    image: ghcr.io/coinos/bun:1.4.3
+    image: ghcr.io/coinos/bun:1.4.5
     container_name: nwcpush
     working_dir: /app
     command: bun nwcpush/server.js
@@ -84,7 +134,7 @@ services:
     restart: unless-stopped
 
   blossom:
-    image: ghcr.io/coinos/bun:1.4.3
+    image: ghcr.io/coinos/bun:1.4.5
     container_name: blossom
     working_dir: /app
     command: bun blossom/server.js
@@ -142,3 +192,10 @@ services:
 networks:
   net:
     external: true
+  fetch:
+    name: v3fetch
+    ipam: {config: [{subnet: 172.31.81.0/24}]}
+  gate:
+    name: v3gate
+    internal: true
+    ipam: {config: [{subnet: 172.31.82.0/24}]}

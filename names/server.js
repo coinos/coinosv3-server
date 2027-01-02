@@ -27,7 +27,8 @@ import { HDKey } from '@scure/bip32';
 import { mnemonicToSeedSync } from '@scure/bip39';
 import { lnBackend } from '../bridge/ln.js';
 import { ArkManager } from '../coinosv3/src/ark/manager.js';
-import { fetchPreview, fetchLnurlPay, fetchLnurlInvoice } from './preview.js';
+import * as direct from './preview.js';
+import { fetcherClient } from '../fetcher/client.js';
 import { dnsUpdate } from './dns-update.js';
 import { translate, translateDeepl, languages } from './translate.js';
 import { decodeAddress, arkIdFromServerPubkey } from '../coinosv3/src/ark/proto.js';
@@ -48,6 +49,11 @@ const CFG = JSON.parse(readFileSync(process.env.NAMES_CONFIG
 //   ln: { kind:'socket', path } — the ASP's CLN, for per-name bolt12 offers,
 //   forwarder: { mnemonic, ark, esplora, network } — a small float ark wallet
 //     that forwards settled offer payments to the name's ark address }
+
+// Strangers' pages are opened by fetcher/ (its own container, no secrets), not
+// in this process. Without `fetcher` in the config (tests, a dev machine) the
+// same code runs here.
+const { fetchPreview, fetchLnurlPay, fetchLnurlInvoice, postWebhook, vetWebhookUrl } = CFG.fetcher ? fetcherClient(CFG.fetcher) : direct;
 
 const DOMAIN = CFG.domain || 'coinos.io'; // the default domain for claims
 const PUBLIC_BASE = CFG.publicBase || 'https://names.coinos.io';
@@ -1360,41 +1366,6 @@ const validUri = (u) => typeof u === 'string' && /^bitcoin:/i.test(u) && u.lengt
 // 100.64/10, link-local, multicast and their v6 kin all refused) — checked at
 // registration AND before every delivery, since DNS can change between them.
 
-const privV4 = (ip) => {
-  const p = ip.split('.').map(Number);
-  if (p.length !== 4 || p.some((n) => Number.isNaN(n))) return true;
-  return p[0] === 0 || p[0] === 10 || p[0] === 127
-    || (p[0] === 100 && p[1] >= 64 && p[1] <= 127)
-    || (p[0] === 169 && p[1] === 254)
-    || (p[0] === 172 && p[1] >= 16 && p[1] <= 31)
-    || (p[0] === 192 && p[1] === 168) || (p[0] === 192 && p[1] === 0)
-    || (p[0] === 198 && (p[1] === 18 || p[1] === 19))
-    || p[0] >= 224;
-};
-const privAddr = (addr) => {
-  const a = addr.toLowerCase();
-  if (a.includes(':')) {
-    const v4 = a.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (v4) return privV4(v4[1]);
-    return a === '::1' || a === '::' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || /^ff/.test(a);
-  }
-  return privV4(a);
-};
-async function vetWebhookUrl(raw) {
-  let u;
-  try { u = new URL(String(raw)); } catch { return 'invalid url'; }
-  if (u.protocol !== 'https:') return 'url must be https';
-  if (u.username || u.password) return 'no credentials in the url';
-  if (u.hostname.length > 253 || /^(localhost|.*\.(local|internal|lan|home|arpa))$/i.test(u.hostname)) return 'private host';
-  try {
-    const { lookup } = await import('node:dns/promises');
-    const addrs = await lookup(u.hostname, { all: true });
-    if (!addrs.length) return 'host does not resolve';
-    for (const a of addrs) if (privAddr(a.address)) return 'host resolves to a private address';
-  } catch { return 'host does not resolve'; }
-  return null;
-}
-
 // Delivery: immediate attempt, then 30s / 5min / 30min retries, then dropped.
 // The queue is persisted so a restart finishes what it owed.
 const WEBHOOK_BACKOFF = [0, 30_000, 300_000, 1_800_000];
@@ -1421,23 +1392,8 @@ async function drainWebhooks() {
       const hook = rec && rec.webhook;
       if (!hook || !hook.url) { q.splice(q.indexOf(item), 1); persist(); continue; }
       let outcome;
-      const bad = await vetWebhookUrl(hook.url);
-      if (bad) outcome = 'refused: ' + bad;
-      else {
-        try {
-          const ctl = new AbortController();
-          const t = setTimeout(() => ctl.abort(), 10_000);
-          const res = await fetch(hook.url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ ...item.payload, ...(hook.secret ? { secret: hook.secret } : {}) }),
-            redirect: 'error', decompress: false,
-            signal: ctl.signal,
-          });
-          clearTimeout(t);
-          outcome = res.ok ? 'ok' : `http ${res.status}`;
-        } catch (e) { outcome = 'error: ' + (e.message || 'fetch failed').slice(0, 80); }
-      }
+      try { outcome = await postWebhook(hook.url, { ...item.payload, ...(hook.secret ? { secret: hook.secret } : {}) }); }
+      catch (e) { outcome = 'error: ' + (e.message || 'fetch failed').slice(0, 80); }
       rec.webhook.last = { ts: Date.now(), result: outcome, hash: item.payload.hash };
       if (outcome === 'ok' || outcome.startsWith('refused')) {
         q.splice(q.indexOf(item), 1);

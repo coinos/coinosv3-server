@@ -202,3 +202,30 @@ export async function fetchLnurlInvoice(params, q, fetchFn = fetch, resolve = pu
   if (!d) return null;
   return lnurlError(d) || (typeof d.pr === 'string' && /^ln[a-z0-9]{20,4000}$/i.test(d.pr) ? { pr: d.pr } : null);
 }
+
+// A webhook address its owner typed in: https, and a public host only.
+export async function vetWebhookUrl(raw) {
+  let u;
+  try { u = new URL(String(raw)); } catch { return 'invalid url'; }
+  if (u.protocol !== 'https:') return 'url must be https';
+  if (u.username || u.password) return 'no credentials in the url';
+  if (u.hostname.length > 253 || /^(localhost|.*\.(local|internal|lan|home|arpa))$/i.test(u.hostname)) return 'private host';
+  let addrs;
+  try { addrs = await dns.lookup(u.hostname.replace(/^\[|\]$/g, ''), { all: true }); } catch { return 'host does not resolve'; }
+  if (!addrs.length) return 'host does not resolve';
+  return addrs.some((a) => isPrivateIp(a.address)) ? 'host resolves to a private address' : null;
+}
+
+// Deliver one webhook; says how it went. The answer's body is never read.
+export async function postWebhook(raw, body) {
+  const bad = await vetWebhookUrl(raw);
+  if (bad) return 'refused: ' + bad;
+  try {
+    const res = await fetch(raw, {
+      method: 'POST', redirect: 'error', ...RAW, signal: AbortSignal.timeout(10_000),
+      headers: { ...PLAIN, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    res.body?.cancel().catch(() => {});
+    return res.ok ? 'ok' : `http ${res.status}`;
+  } catch (e) { return 'error: ' + String(e.message || 'fetch failed').slice(0, 80); }
+}

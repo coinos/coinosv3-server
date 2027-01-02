@@ -93,8 +93,25 @@ function socketAdapter({ path, onDead }) {
   };
 }
 
+// The same calls through lngate/ (an allowlist with spending caps) instead of
+// the node's socket, for a service that faces the public.
+function gateAdapter({ url, token, node }) {
+  return {
+    async call(method, params = {}) {
+      const res = await fetch(`${url}/call`, {
+        method: 'POST', redirect: 'error', decompress: false,
+        headers: { 'content-type': 'application/json', 'accept-encoding': 'identity', 'x-gate-token': token },
+        body: JSON.stringify({ node, method, params }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw Object.assign(new Error(d.error || `lngate answered ${res.status}`), d.code !== undefined ? { code: d.code } : {});
+      return d.result;
+    },
+  };
+}
+
 export function lnBackend(cfg) {
-  const rpc = cfg.kind === 'docker' ? dockerAdapter(cfg) : socketAdapter(cfg);
+  const rpc = cfg.kind === 'docker' ? dockerAdapter(cfg) : cfg.kind === 'gate' ? gateAdapter(cfg) : socketAdapter(cfg);
 
   return {
     // Raw RPC passthrough — the names registrar drives offers/waitanyinvoice.

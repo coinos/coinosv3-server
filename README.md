@@ -10,6 +10,8 @@ and store its encrypted sync data.
 | Directory  | Service | Public at |
 | ---------- | ------- | --------- |
 | `names/`   | **Payment-name registrar.** Gives each wallet a `name@coinos.io` address: BIP-353 DNS records (written through Cloudflare's API), LNURL-pay, and a BOLT 12 offer per name on the Ark server's Lightning node. Settled payments are forwarded to the name's Ark address from a small float wallet. Also serves zap receipts, point-of-sale invoices, CLINK, payment webhooks, link previews and translation. Writes are authorized with NIP-98. | `names.coinos.io` |
+| `fetcher/` | **Page fetcher.** Opens strangers' addresses for `names` (link previews, Lightning address lookups, webhooks) in a container that holds no secrets and can't reach our machines. | (internal) |
+| `lngate/` | **Lightning gate.** Holds the nodes' rpc sockets and passes on only the calls `names` needs, with spending limits per payment, hour and day. | (internal) |
 | `nwcpush/` | **NWC push notifier.** Watches relays for Nostr Wallet Connect requests addressed to registered wallet-service keys and wakes the device with a Web Push, so a closed wallet can answer. | (internal, behind the app) |
 | `blossom/` | **Blossom server for sync envelopes.** Stores only the wallet's encrypted cross-device state blobs, which can outgrow a relay's event size. Refuses anything else. | `blossom.coinos.io` |
 | `messages/` | **Messaging relay** ([Magnitude Relay](https://github.com/VectorPrivacy/magnitude-relay)): private messages (NIP-17 gift wraps), inbox lists, calls and group chats; copies down what other clients deliver to relay.coinos.io. See `messages/README.md`. | `messages.coinos.io` |
@@ -32,7 +34,7 @@ git add coinosv3 && git commit -m "coinosv3 → <commit>"
 
 ## Running
 
-You need [Bun](https://bun.sh) (the deployment pins `ghcr.io/coinos/bun:1.4.3`, oven/bun with the distrusted emSign G3 root swapped out of its built-in store; see coinos-server docker/bun.Dockerfile) and,
+You need [Bun](https://bun.sh) (the deployment pins `ghcr.io/coinos/bun:1.4.5`, oven/bun with the distrusted emSign G3 root swapped out of its built-in store; see coinos-server docker/bun.Dockerfile) and,
 for `names/`, a Core Lightning node's RPC socket and a Cloudflare zone.
 
 ```sh
