@@ -20,7 +20,9 @@ export function accountOf(state, signer) {
   for (const [key, rec] of Object.entries(state.names || {})) {
     if (rec.pubkey !== signer && rec.manager !== signer) continue;
     names.push(key);
-    for (const k of [rec.pubkey, rec.manager]) if (HEX.test(k || '')) keys.add(k);
+    // A manager answers for the owner too, but not the other way round: an
+    // owner can write any key as manager, a stranger's included.
+    if (rec.manager === signer && HEX.test(rec.pubkey || '')) keys.add(rec.pubkey);
   }
   return { keys, names };
 }
@@ -54,7 +56,7 @@ export function forgetAccount(state, { keys, names }) {
     count('names');
   }
   for (const [id, o] of Object.entries(state.offers || {})) {
-    if (!named.has(o.key) && !keys.has(o.pubkey)) continue;
+    if (o.pubkey ? !keys.has(o.pubkey) : !named.has(o.key)) continue;
     offers.push(id); delete state.offers[id]; count('offers');
   }
   const byKey = (coll, field = 'key') => {

@@ -35,6 +35,7 @@ import { decodeAddress, arkIdFromServerPubkey } from '../coinosv3/src/ark/proto.
 import { decodeNoffer } from '../coinosv3/src/noffer.js';
 import { decodeBolt11 } from '../coinosv3/src/ark/lightning.js';
 import { decodeOffer } from '../coinosv3/src/bolt12.js';
+import { offerIsOf, offerName, offerPayee } from './offers.js';
 import { registrationIdentity } from './ownership.js';
 import { openStore } from './store.js';
 import { withdrawService } from './withdraw.js';
@@ -543,6 +544,8 @@ async function forward(name, sat, hash, pubkey) {
 
 async function forwardOnce(name, sat, hash, pubkey) {
   let rec = state.names[name];
+  // somebody else holds the name by now: the money follows the key
+  if (rec && pubkey && rec.pubkey !== pubkey) rec = undefined;
   if (HOLD_KEYS.has(pubkey) || HOLD_KEYS.has(rec?.pubkey)) {
     throw Object.assign(new Error(`${name} is held for review (double-payout claims, 2026-10-27)`), { permanent: true });
   }
@@ -903,10 +906,13 @@ async function settleLoop(node, indexKey) {
     const offerId = inv.local_offer_id;
     let name = offerId && Object.keys(state.names).find((n) => state.names[n].offerId === offerId);
     // custom offers (a memo'd bolt12 the user minted for e.g. a mining pool)
-    if (!name && offerId && state.offers && state.offers[offerId]) name = state.offers[offerId].key;
+    const custom = (!name && offerId && state.offers?.[offerId]) || null;
+    if (custom) name = offerPayee(state.names, custom);
     // LNURL invoices we minted: recorded against their payment hash
     const pending = state.invoices && state.invoices[inv.payment_hash];
-    if (!name && pending) name = pending.key;
+    if (!name && pending) name = offerPayee(state.names, pending);
+    // whose money it is, when that was written down as the offer or invoice was made
+    const owner = (custom || (pending && name === offerPayee(state.names, pending) ? pending : null))?.pubkey;
     if (!name) {
       // Usually genuinely not ours (the ASP's and boltz's invoices settle on
       // this node too) — but log it, so a lost mapping is an audit-grep away
@@ -918,7 +924,8 @@ async function settleLoop(node, indexKey) {
     if (!sat) continue;
     if (pending?.pos) posSettled(inv.payment_hash, sat);
     // money has arrived for this name — push-notify their devices (best effort)
-    if (CFG.push && CFG.push.url && state.names[name]) {
+    const payee = state.names[name] && (!owner || state.names[name].pubkey === owner) ? state.names[name] : null;
+    if (CFG.push && CFG.push.url && payee) {
       fetch(`${CFG.push.url}/notify`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         // this registrar's own network, so the notifier delivers only to the
@@ -927,7 +934,7 @@ async function settleLoop(node, indexKey) {
       }).catch(() => {});
     }
     // ...and POST to their webhook, if they registered one
-    if (state.names[name] && state.names[name].webhook) {
+    if (payee?.webhook) {
       queueWebhook(name, {
         type: 'payment',
         address: name,
@@ -945,7 +952,7 @@ async function settleLoop(node, indexKey) {
       persist();
     }
     // a released name's custom offer still knows its owner's key
-    const pubkey = state.names[name]?.pubkey || (offerId && state.offers?.[offerId]?.pubkey) || undefined;
+    const pubkey = owner || state.names[name]?.pubkey || undefined;
     // on the queue BEFORE the first try: a restart mid-delivery used to lose
     // the payment (the settle index had moved on, nothing was queued); the
     // queue's retry now finds it, and forward()'s records keep that from
@@ -1554,7 +1561,7 @@ Bun.serve({
           });
           const created = Date.now();
           state.invoices ||= {};
-          state.invoices[r.payment_hash] = { key: a.key, bolt11: r.bolt11, ts: created, pos: true };
+          state.invoices[r.payment_hash] = { key: a.key, pubkey: state.names[a.key]?.pubkey, bolt11: r.bolt11, ts: created, pos: true };
           posInvoices()[r.payment_hash] = { key: a.key, sat, fiat, currency, rate, bolt11: r.bolt11, created };
           sweepPos();
           persist();
@@ -1797,20 +1804,21 @@ Bun.serve({
       const bodyText = req.method === 'POST' ? await req.text() : '';
       const a = await checkNip98(req, url, bodyText);
       if (a.error) return json({ error: a.error }, 401);
-      const key = Object.keys(state.names)
-        .find((k) => state.names[k].pubkey === a.pubkey || state.names[k].manager === a.pubkey);
-      if (!key) return json({ error: 'claim a name first' }, 400);
+      let body = {};
+      if (req.method === 'POST') { try { body = JSON.parse(bodyText) || {}; } catch { return json({ error: 'bad body' }, 400); } }
+      const wanted = String(body.name || url.searchParams.get('name') || '').toLowerCase();
+      const { name: key, error, status } = offerName(state.names, a.pubkey, wanted);
+      if (error) return json({ error }, status);
+      const theirs = (o) => offerIsOf(o, state.names[key].pubkey, key);
       state.offers = state.offers || {};
       if (req.method === 'GET') {
         return json({ offers: Object.entries(state.offers)
-          .filter(([, o]) => o.key === key)
+          .filter(([, o]) => theirs(o))
           .map(([offerId, o]) => ({ offerId, memo: o.memo, bolt12: o.bolt12, created: o.created })) });
       }
       if (!ln) return json({ error: 'offers unavailable' }, 503);
-      let body;
-      try { body = JSON.parse(bodyText); } catch { return json({ error: 'bad body' }, 400); }
       const memo = String(body.memo || '').slice(0, 120).trim();
-      const mine = Object.entries(state.offers).filter(([, o]) => o.key === key);
+      const mine = Object.entries(state.offers).filter(([, o]) => theirs(o));
       const dup = mine.find(([, o]) => o.memo === memo);
       if (dup) return json({ ok: true, offerId: dup[0], memo, bolt12: dup[1].bolt12, existing: true });
       if (mine.length >= 10) return json({ error: 'too many offers' }, 400);
@@ -1825,6 +1833,10 @@ Bun.serve({
       } catch (e) {
         return json({ error: e.message }, 500);
       }
+      // the node gives the same offer for the same memo and name, and that one
+      // may belong to whoever held the name before
+      const had = state.offers[o.offer_id];
+      if (had && !theirs(had)) return json({ error: 'choose another memo' }, 409);
       // the owner's key rides along: if the name is released (a v2 migration
       // swaps a throwaway npub name for the real one) the offer's payments
       // follow the key to its name now, like the name's own offer does
@@ -2188,7 +2200,7 @@ Bun.serve({
           expiry: 900,
         });
         state.invoices = state.invoices || {};
-        state.invoices[inv.payment_hash] = { key, zap, bolt11: inv.bolt11, ts: Date.now() };
+        state.invoices[inv.payment_hash] = { key, pubkey: state.names[key]?.pubkey, zap, bolt11: inv.bolt11, ts: Date.now() };
         // forget invoices nobody paid
         // Keep mappings as long as the invoice could possibly settle: a 1h
         // sweep once erased a mapping while the settle loop was catching up
