@@ -391,8 +391,9 @@ async function routeFeeMsat(our, dest, amountMsat, finalCltv, lnq = ln) {
 }
 let fwd = null; // the float ark wallet
 // where the float's state lives: one key per float, since a new float (new
-// seed, new server) must never load another's coins ('fwdArk2' = ark2's)
-const FWD_KEY = ['fwdArk', 'fwdArk2'].includes(CFG.forwarder?.stateKey) ? CFG.forwarder.stateKey : 'fwdArk';
+// seed, new server) must never load another's coins ('fwdArk2' = ark2's until
+// its seed was stolen on 2027-01-01, 'fwdArk3' since)
+const FWD_KEY = ['fwdArk', 'fwdArk2', 'fwdArk3'].includes(CFG.forwarder?.stateKey) ? CFG.forwarder.stateKey : 'fwdArk';
 if (CFG.forwarder?.mnemonic) {
   const account = HDKey.fromMasterSeed(mnemonicToSeedSync(CFG.forwarder.mnemonic)).derive("m/86'/0'/9'");
   fwd = await new ArkManager({
